@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--image_dir", type=str, required=True, help="Directory of training RGB images.")
     parser.add_argument("--out_dir", type=str, required=True, help="Output directory for .npy L-maps.")
     parser.add_argument("--patch_size", type=int, default=8, help="Patch size (default: 8).")
+    parser.add_argument("--white_background", action="store_true", help="Composite RGBA images onto white background (default: black, matching HAC++).")
     parser.add_argument("--save_vis", action="store_true", help="Also save jet colormap PNG visualizations.")
     args = parser.parse_args()
 
@@ -35,10 +36,17 @@ def main():
 
     t0 = time.time()
     means = []
+    bg_val = 255.0 if args.white_background else 0.0
     for idx, fname in enumerate(files, 1):
         in_path = os.path.join(args.image_dir, fname)
         stem = os.path.splitext(fname)[0]
-        img = np.array(Image.open(in_path).convert("RGB"))
+        pil_im = Image.open(in_path)
+        if pil_im.mode == "RGBA":
+            rgba = np.array(pil_im, dtype=np.float64)
+            alpha = rgba[:, :, 3:4] / 255.0
+            img = rgba[:, :, :3] * alpha + bg_val * (1.0 - alpha)
+        else:
+            img = np.array(pil_im.convert("RGB"))
         l_map = compute_patchwise_klt_lmap(img, patch_size=args.patch_size)
         np.save(os.path.join(args.out_dir, f"{stem}.npy"), l_map)
         means.append(float(l_map.mean()))

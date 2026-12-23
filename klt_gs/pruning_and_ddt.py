@@ -5,33 +5,45 @@ Exact implementations of KLT-GS (ACM MM 2026):
   - Section 4.3: Anchor Perceptual Sensitivity (APS), EMA Update, CPC-to-Dimension Prior,
                  and Dynamic Dimension Truncation Masking (Eq. 8-11)
 """
-import math
 import torch
 
 
 def compute_api_prune_mask(
     api_final: torch.Tensor,
     eta: float = 0.9,
+    max_quantile: float = 0.96,
 ) -> torch.Tensor:
     """Compute boolean PRUNE mask (True = remove anchor, False = keep) via Eq. (4).
 
     Retains the smallest set of top-M anchors whose cumulative API exceeds
     fraction `eta` of total API across all N anchors:
         sum_{j=1}^M API_(j) >= eta * sum_{j=1}^N API_(j).
+
+    Following LightGaussian [8] (cited in Section 4.2.1), extreme upper-tail API
+    outliers from oversized initial coarse anchors are capped at `max_quantile`
+    when computing the cumulative budget so top ~1-4% giant anchors cannot
+    monopolize `eta * sum(API)` and over-prune fine-detail anchors.
     """
-    api = api_final.view(-1).float()
+    api = api_final.view(-1).double()
     n = api.numel()
     if n == 0:
         return torch.zeros(0, dtype=torch.bool, device=api.device)
 
-    total_api = api.sum()
-    if total_api <= 0.0:
+    pos = api[api > 0.0]
+    if pos.numel() == 0:
         # Safety guard: if no API was accumulated, prune nothing
         return torch.zeros(n, dtype=torch.bool, device=api.device)
 
-    sorted_vals, sorted_idx = torch.sort(api, descending=True)
+    if 0.0 < max_quantile < 1.0 and pos.numel() >= 100:
+        cap = torch.quantile(pos, float(max_quantile))
+        api_budget = torch.clamp(api, max=cap)
+    else:
+        api_budget = api
+
+    total_api = api_budget.sum()
+    sorted_vals, sorted_idx = torch.sort(api_budget, descending=True)
     cum_vals = torch.cumsum(sorted_vals, dim=0)
-    threshold = eta * total_api
+    threshold = float(eta) * total_api
 
     # Smallest M such that cum_vals[M-1] >= threshold
     reached = torch.nonzero(cum_vals >= threshold, as_tuple=False)
@@ -69,7 +81,7 @@ def compute_ddt_dimensions(
     # Clamp input APS to [1, 64] (valid 8x8 KLT CPC range) to avoid exp overflow
     aps_clamped = torch.clamp(aps_flat, min=0.0, max=64.0)
     d_float = c0 + c1 * torch.exp(c2 * aps_clamped)
-    d_int = torch.round(d_float).long()
+    d_int = torch.floor(d_float).long()
     return torch.clamp(d_int, min=min_dim, max=max_dim)
 
 

@@ -26,14 +26,15 @@ def weibull_pdf(x: np.ndarray, beta: float = WEIBULL_BETA, eta: float = WEIBULL_
 
 def rgb_to_luminance(rgb: np.ndarray) -> np.ndarray:
     """Convert RGB image (H, W, 3) in [0, 255] or [0, 1] to float64 luminance in [0, 255]."""
-    arr = np.asarray(rgb, dtype=np.float64)
+    raw = np.asarray(rgb)
+    arr = raw.astype(np.float64)
     if arr.ndim == 2:
         lum = arr
     elif arr.ndim == 3 and arr.shape[2] >= 3:
         lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
     else:
         raise ValueError(f"Expected 2D grayscale or 3D RGB image, got shape {arr.shape}")
-    if lum.max() <= 1.0 + 1e-6:
+    if raw.dtype != np.uint8 and lum.max() <= 1.0 + 1e-6:
         lum = lum * 255.0
     return lum
 
@@ -62,60 +63,47 @@ def _klt_basis(patch_matrix: np.ndarray) -> np.ndarray:
     mean = np.mean(patch_matrix, axis=1, keepdims=True)
     centered = patch_matrix - mean
     cov = np.cov(centered, rowvar=True)  # (K, K)
+    cov = 0.5 * (cov + cov.T)
     eigvals, eigvecs = np.linalg.eigh(cov)
     order = np.argsort(eigvals)[::-1]
     return eigvecs[:, order]
 
 
-def _cpc_from_energy(energy: np.ndarray, riemann_weighted: bool = True) -> np.ndarray:
-    """Compute Critical Perceptual Component (CPC) count L in [1, K] from component energies.
+def _cpc_from_energy(energy: np.ndarray) -> np.ndarray:
+    """Compute Critical Perceptual Component (CPC) count L in [1, K] via KLT-JND Eq. (8)-(11).
 
-    Args:
-        energy: shape (K, ...) non-negative KLT component energies (axis 0 = KLT components 0..K-1).
-        riemann_weighted: If True (recommended for patch-wise L-map), weight each KLT component
-            by both Weibull PDF and its energy mass dP = p_k so saturated trailing zero-energy
-            components do not inflate L on smooth/flat patches.
-    Returns:
-        L: float32 array of shape (...) with values in [1, K].
+    Matches Jiang et al., IEEE TIP 2022 (official KLT_JND.m / weibull_com.m):
+        p_k = E_k / sum_j E_j
+        P_k = sum_{j=1}^k p_j                 (1-based k = 1..K)
+        L   = ceil( sum_{k=1}^K k * f(P_k) / sum_{k=1}^K f(P_k) )
     """
     K = energy.shape[0]
     total_e = np.sum(energy, axis=0, keepdims=True)
     flat_mask = (total_e[0] < 1e-8)
     p = energy / np.maximum(total_e, 1e-12)
+    p_cum = np.clip(np.cumsum(p, axis=0), 0.0, 1.0)
 
-    if riemann_weighted:
-        p_cum = np.cumsum(p, axis=0)
-        p_mid = p_cum - 0.5 * p
-        weights = weibull_pdf(p_mid) * p
-        idx = np.arange(1, K + 1, dtype=np.float64).reshape((K,) + (1,) * (energy.ndim - 1))
-        ac_ratio = 1.0 - p[0]
-        flat_mask = flat_mask | (ac_ratio < 1e-7)
-        fallback_L = np.argmax(p_cum >= WEIBULL_ETA, axis=0).astype(np.float64) + 1.0
-    else:
-        # Exact original Zhentao-Liu/KLT-JND image-level loop
-        p_cum = np.zeros_like(p)
-        p_cum[1:] = np.cumsum(p[:-1], axis=0)
-        weights = weibull_pdf(p_cum)
-        idx = np.arange(K, dtype=np.float64).reshape((K,) + (1,) * (energy.ndim - 1))
-        fallback_L = np.argmax(p_cum >= WEIBULL_ETA, axis=0).astype(np.float64)
-        fallback_L = np.where(fallback_L == 0, 1.0, fallback_L)
-
+    weights = weibull_pdf(p_cum)
+    idx = np.arange(1, K + 1, dtype=np.float64).reshape((K,) + (1,) * (energy.ndim - 1))
     w_sum = np.sum(weights, axis=0)
+    fallback_L = np.argmax(p_cum >= WEIBULL_ETA, axis=0).astype(np.float64) + 1.0
+
     valid_w = w_sum > 1e-15
     cpc = np.where(valid_w, np.ceil(np.sum(idx * weights, axis=0) / np.maximum(w_sum, 1e-15)), fallback_L)
     cpc = np.where(flat_mask, 1.0, cpc)
-    cpc = np.clip(cpc, 1.0, float(K)).astype(np.float32)
-    return cpc
+    return np.clip(cpc, 1.0, float(K)).astype(np.float32)
 
 
 def compute_image_klt_cpc(rgb_or_lum: np.ndarray, patch_size: int = 8) -> float:
     """Original image-level KLT-JND critical point L (Jiang et al. TIP 2022)."""
     lum = rgb_to_luminance(rgb_or_lum)
     patch_matrix, _, _ = _extract_non_overlapping_patches(lum, patch_size=patch_size)
+    if patch_matrix.shape[1] <= 1:
+        return 1.0
     basis = _klt_basis(patch_matrix)
     coeffs = basis.T @ patch_matrix  # (K, N)
     energy = np.mean(coeffs ** 2, axis=1)  # (K,)
-    return float(_cpc_from_energy(energy, riemann_weighted=False))
+    return float(_cpc_from_energy(energy))
 
 
 def compute_patchwise_klt_lmap(
@@ -128,7 +116,7 @@ def compute_patchwise_klt_lmap(
       1. Convert RGB view to luminance channel.
       2. Partition into non-overlapping 8x8 patches.
       3. Project patches onto the image KLT basis and compute per-patch CPC count L in [1, 64]
-         via the KLT-JND Weibull cumulative energy model.
+         via the KLT-JND Weibull cumulative energy model (Eq. 8-11).
       4. Assign each patch's L value to all pixels within that patch -> dense (H, W) L-map.
 
     Args:
@@ -140,14 +128,16 @@ def compute_patchwise_klt_lmap(
     lum = rgb_to_luminance(rgb_or_lum)
     H, W = lum.shape
     patch_matrix, nh, nw = _extract_non_overlapping_patches(lum, patch_size=patch_size)
+    if patch_matrix.shape[1] <= 1:
+        return np.ones((H, W), dtype=np.float32)
 
     basis = _klt_basis(patch_matrix)
     # Exact KLT-JND projection without removing patch DC so smooth patches compact into early components
     coeffs = basis.T @ patch_matrix  # (K, N_patches)
     patch_energy = coeffs ** 2       # (K, N_patches)
 
-    patch_L = _cpc_from_energy(patch_energy, riemann_weighted=True)  # (N_patches,)
-    # Constant patches (e.g. uniform white/black background) always have minimal complexity L = 1
+    patch_L = _cpc_from_energy(patch_energy)  # (N_patches,)
+    # Constant patches (e.g. uniform black/white background) always have minimal complexity L = 1
     patch_var = np.var(patch_matrix, axis=0)
     patch_L = np.where(patch_var < 1e-6, 1.0, patch_L).astype(np.float32)
 
@@ -156,65 +146,3 @@ def compute_patchwise_klt_lmap(
     l_map_pad = np.repeat(np.repeat(grid_L, patch_size, axis=0), patch_size, axis=1)
     l_map = l_map_pad[:H, :W].astype(np.float32)
     return l_map
-
-
-def compute_klt_jnd_map(rgb_or_lum, patch_size=8, sigma_smooth=1.5, mode="image"):
-    """Return the smoothed Patch-DC-preserved CPL residual in [0, 1], float32 [H, W].
-
-    Defaults to ``mode="image"`` (matching TIP 2022 global Weibull calibration) and
-    computes the reconstruction residual in patch-AC space so flat patches of any
-    luminance (including pure white 255 backgrounds) strictly yield zero JND,
-    while dark and bright textures receive consistent perceptual thresholds.
-    """
-    if mode not in ("patch", "image"):
-        raise ValueError("mode must be 'patch' or 'image'")
-    if patch_size < 1 or sigma_smooth < 0:
-        raise ValueError("Expected positive patch_size and nonnegative sigma_smooth")
-    data = np.asarray(rgb_or_lum)
-    # Even very dark uint8 frames (e.g. only values 0 and 1) use byte units.
-    lum = rgb_to_luminance(data / 255.0 if data.dtype == np.uint8 else data)
-    h, w = lum.shape
-    # A constant image has zero residual regardless of the degenerate KLT basis.
-    if np.ptp(lum) == 0 or patch_size == 1:
-        return np.zeros((h, w), dtype=np.float32)
-    patches, nh, nw = _extract_non_overlapping_patches(lum, patch_size)
-    if patches.shape[1] == 1:
-        # No sample covariance. The single patch spans its own rank-one basis.
-        return np.zeros((h, w), dtype=np.float32)
-    # Separate patch DC before AC-KLT reconstruction to prevent DC leakage on flat patches.
-    ac = patches - patches.mean(axis=0, keepdims=True)
-    if np.max(np.abs(ac)) < 1e-12:
-        return np.zeros((h, w), dtype=np.float32)
-
-    # Determine critical component count L using full-energy spectrum (Weibull-calibrated).
-    basis_full = _klt_basis(patches)
-    coeffs_full = basis_full.T @ patches
-    energy_full = coeffs_full ** 2
-    if mode == "patch":
-        levels = _cpc_from_energy(energy_full, riemann_weighted=True)
-        levels[np.var(patches, axis=0) < 1e-6] = 1
-    else:
-        levels = _cpc_from_energy(energy_full.mean(axis=1), riemann_weighted=False)
-
-    # Reconstruct AC subspace keeping (L - 1) AC components (1 DC + (L - 1) AC = L DoFs).
-    basis_ac = _klt_basis(ac)
-    coeffs_ac = basis_ac.T @ ac
-    ac_keep = np.maximum(levels - 1.0, 0.0)
-    coeffs_ac_trunc = coeffs_ac * (np.arange(coeffs_ac.shape[0])[:, None] < ac_keep)
-    ac_recon = basis_ac @ coeffs_ac_trunc
-    ac_err = np.abs(ac - ac_recon).T.reshape(nh, nw, patch_size, patch_size)
-    residual = ac_err.transpose(0, 2, 1, 3).reshape(nh * patch_size, nw * patch_size)[:h, :w] / 255.0
-
-    # Separable Gaussian with symmetric boundaries, also for very small images.
-    if sigma_smooth > 0:
-        radius = int(4 * sigma_smooth + 0.5)
-        x = np.arange(-radius, radius + 1, dtype=np.float64)
-        kernel = np.exp(-0.5 * (x / sigma_smooth) ** 2)
-        kernel /= kernel.sum()
-        for axis in (0, 1):
-            pad = [(0, 0), (0, 0)]
-            pad[axis] = (radius, radius)
-            residual = np.apply_along_axis(
-                np.convolve, axis, np.pad(residual, pad, mode="symmetric"), kernel, "valid"
-            )
-    return np.clip(residual, 0.0, 1.0).astype(np.float32)

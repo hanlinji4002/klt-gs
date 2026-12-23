@@ -20,26 +20,12 @@ import math
 from diff_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
 from scene.gaussian_model import GaussianModel
 from utils.encodings import STE_binary, STE_multistep
-from klt_gs.cdzq import apply_smooth_3d_cdzq
 
 
-def _training_features(pc, idx, feat, mean, scale, prob, q, step):
-    dim_mask = pc.klt_dim_mask[idx] if pc.klt_ddt_active and pc.klt_dim_mask is not None else None
-    if pc.enable_cdzq_train and step > pc.klt_ddt_iter and pc.delta_3d_cache is not None:
-        feat = apply_smooth_3d_cdzq(
-            feat, mean, scale, prob, q, pc.delta_3d_cache[idx], dim_mask, pc.get_deform_mlp
-        )
-    feat = feat + torch.empty_like(feat).uniform_(-0.5, 0.5) * q
-    return feat if dim_mask is None else feat * dim_mask
-
-
-def generate_neural_gaussians(viewpoint_camera, pc : GaussianModel, visible_mask=None,
-                              is_training=False, step=0, probe_jnd_grad=False):
+def generate_neural_gaussians(viewpoint_camera, pc : GaussianModel, visible_mask=None, is_training=False, step=0):
     ## view frustum filtering for acceleration
 
     time_sub = 0
-    if probe_jnd_grad:
-        is_training = False
 
     if visible_mask is None:
         visible_mask = torch.ones(pc.get_anchor.shape[0], dtype=torch.bool, device = pc.get_anchor.device)
@@ -78,7 +64,9 @@ def generate_neural_gaussians(viewpoint_camera, pc : GaussianModel, visible_mask
             Q_feat = Q_feat * (1 + torch.tanh(Q_feat_adj))
             Q_scaling = Q_scaling * (1 + torch.tanh(Q_scaling_adj))
             Q_offsets = Q_offsets * (1 + torch.tanh(Q_offsets_adj))
-            feat = _training_features(pc, visible_mask, feat, mean, scale, prob, Q_feat, step)
+            feat = feat + torch.empty_like(feat).uniform_(-0.5, 0.5) * Q_feat
+            if pc.klt_ddt_active and pc.klt_dim_mask is not None:
+                feat = feat * pc.klt_dim_mask[visible_mask]
             grid_scaling = grid_scaling + torch.empty_like(grid_scaling).uniform_(-0.5, 0.5) * Q_scaling
             grid_offsets = grid_offsets + torch.empty_like(grid_offsets).uniform_(-0.5, 0.5) * Q_offsets.unsqueeze(1)
 
@@ -105,7 +93,9 @@ def generate_neural_gaussians(viewpoint_camera, pc : GaussianModel, visible_mask
             Q_feat = Q_feat * (1 + torch.tanh(Q_feat_adj))
             Q_scaling = Q_scaling * (1 + torch.tanh(Q_scaling_adj))
             Q_offsets = Q_offsets * (1 + torch.tanh(Q_offsets_adj)).view(-1, pc.n_offsets, 3)
-            feat_chosen = _training_features(pc, choose_idx, feat_chosen, mean, scale, prob, Q_feat, step)
+            feat_chosen = feat_chosen + torch.empty_like(feat_chosen).uniform_(-0.5, 0.5) * Q_feat
+            if pc.klt_ddt_active and pc.klt_dim_mask is not None:
+                feat_chosen = feat_chosen * pc.klt_dim_mask[choose_idx]
             mean_adj, scale_adj, prob_adj = pc.get_deform_mlp.forward(feat_chosen, torch.cat([mean, scale, prob], dim=-1))
             probs = torch.stack([prob, prob_adj], dim=-1)
             probs = torch.softmax(probs, dim=-1)
@@ -133,17 +123,10 @@ def generate_neural_gaussians(viewpoint_camera, pc : GaussianModel, visible_mask
                             (bit_feat.numel() + bit_scaling.numel() + bit_offsets.numel())
 
     elif not pc.decoded_version:
-        if probe_jnd_grad:
-            anchor = anchor.detach()
-            with torch.no_grad():
-                feat_context = pc.calc_interp_feat(anchor)
-                mean, scale, prob, mean_scaling, scale_scaling, mean_offsets, scale_offsets, Q_feat_adj, Q_scaling_adj, Q_offsets_adj = \
-                    torch.split(pc.get_grid_mlp(feat_context), split_size_or_sections=[pc.feat_dim, pc.feat_dim, pc.feat_dim, 6, 6, 3*pc.n_offsets, 3*pc.n_offsets, 1, 1, 1], dim=-1)
-        else:
-            torch.cuda.synchronize(); t1 = time.time()
-            feat_context = pc.calc_interp_feat(anchor)
-            mean, scale, prob, mean_scaling, scale_scaling, mean_offsets, scale_offsets, Q_feat_adj, Q_scaling_adj, Q_offsets_adj = \
-                torch.split(pc.get_grid_mlp(feat_context), split_size_or_sections=[pc.feat_dim, pc.feat_dim, pc.feat_dim, 6, 6, 3*pc.n_offsets, 3*pc.n_offsets, 1, 1, 1], dim=-1)
+        torch.cuda.synchronize(); t1 = time.time()
+        feat_context = pc.calc_interp_feat(anchor)
+        mean, scale, prob, mean_scaling, scale_scaling, mean_offsets, scale_offsets, Q_feat_adj, Q_scaling_adj, Q_offsets_adj = \
+            torch.split(pc.get_grid_mlp(feat_context), split_size_or_sections=[pc.feat_dim, pc.feat_dim, pc.feat_dim, 6, 6, 3*pc.n_offsets, 3*pc.n_offsets, 1, 1, 1], dim=-1)
 
         Q_feat_adj = Q_feat_adj.contiguous().repeat(1, mean.shape[-1])
         Q_scaling_adj = Q_scaling_adj.contiguous().repeat(1, mean_scaling.shape[-1])
@@ -151,30 +134,15 @@ def generate_neural_gaussians(viewpoint_camera, pc : GaussianModel, visible_mask
         Q_feat = Q_feat * (1 + torch.tanh(Q_feat_adj))
         Q_scaling = Q_scaling * (1 + torch.tanh(Q_scaling_adj))
         Q_offsets = Q_offsets * (1 + torch.tanh(Q_offsets_adj)).view(-1, pc.n_offsets, 3)  # [N_visible_anchor, 10, 3]
-        dim_mask = pc.klt_dim_mask[visible_mask] if pc.klt_ddt_active and pc.klt_dim_mask is not None else None
-        if pc.enable_cdzq_train and pc.delta_3d_cache is not None:
-            feat = apply_smooth_3d_cdzq(
-                feat, mean, scale, prob, Q_feat.detach(),
-                pc.delta_3d_cache[visible_mask], dim_mask, pc.get_deform_mlp,
-            )
-        if probe_jnd_grad:
-            feat = STE_multistep.apply(feat, Q_feat.detach(), pc.get_anchor_feat.mean().detach())
-        else:
-            feat = (STE_multistep.apply(feat, Q_feat, pc.get_anchor_feat.mean())).detach()
-        if dim_mask is not None:
-            feat = feat * dim_mask
+        feat = (STE_multistep.apply(feat, Q_feat, pc.get_anchor_feat.mean())).detach()
+        if pc.klt_ddt_active and pc.klt_dim_mask is not None:
+            feat = feat * pc.klt_dim_mask[visible_mask]
         grid_scaling = (STE_multistep.apply(grid_scaling, Q_scaling, pc.get_scaling.mean())).detach()
         grid_offsets = (STE_multistep.apply(grid_offsets, Q_offsets, pc._offset.mean())).detach()
-        if not probe_jnd_grad:
-            torch.cuda.synchronize(); time_sub = time.time() - t1
+        torch.cuda.synchronize(); time_sub = time.time() - t1
 
     else:
-        if probe_jnd_grad:
-            anchor = anchor.detach()
-            grid_scaling = grid_scaling.detach()
-            grid_offsets = grid_offsets.detach()
-            if pc.klt_ddt_active and pc.klt_dim_mask is not None:
-                feat = feat * pc.klt_dim_mask[visible_mask]
+        pass
 
     ob_view = anchor - viewpoint_camera.camera_center
     ob_dist = ob_view.norm(dim=1, keepdim=True)
@@ -243,27 +211,19 @@ def generate_neural_gaussians(viewpoint_camera, pc : GaussianModel, visible_mask
 
     if is_training:
         return xyz, color, opacity, scaling, rot, neural_opacity, mask, bit_per_param, bit_per_feat_param, bit_per_scaling_param, bit_per_offsets_param
-    elif probe_jnd_grad:
-        return xyz, color, opacity, scaling, rot, mask, the_mask
     else:
         return xyz, color, opacity, scaling, rot, time_sub
 
 
-def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, visible_mask=None, retain_grad=False, step=0, l_map=None, klt_beta=0.1, probe_jnd_grad=False):
+def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, visible_mask=None, retain_grad=False, step=0, l_map=None, klt_beta=0.1):
     """
     Render the scene.
 
     Background tensor (bg_color) must be on GPU!
     """
-    is_training = pc.get_color_mlp.training and not probe_jnd_grad
+    is_training = pc.get_color_mlp.training
 
-    if probe_jnd_grad:
-        xyz, color, opacity, scaling, rot, mask, the_mask = generate_neural_gaussians(
-            viewpoint_camera, pc, visible_mask, probe_jnd_grad=True
-        )
-        l_map = bg_color.new_ones((viewpoint_camera.image_height, viewpoint_camera.image_width))
-        klt_beta = 0.0
-    elif is_training:
+    if is_training:
         xyz, color, opacity, scaling, rot, neural_opacity, mask, bit_per_param, bit_per_feat_param, bit_per_scaling_param, bit_per_offsets_param = generate_neural_gaussians(viewpoint_camera, pc, visible_mask, is_training=is_training, step=step)
     else:
         xyz, color, opacity, scaling, rot, time_sub = generate_neural_gaussians(viewpoint_camera, pc, visible_mask, is_training=is_training, step=step)
@@ -299,7 +259,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     # Rasterize visible Gaussians to image, obtain their radii (on screen).
     gpi = None
     gps = None
-    if (is_training or probe_jnd_grad) and l_map is not None:
+    if is_training and l_map is not None:
         rendered_image, radii, gpi, gps = rasterizer(
             means3D = xyz,
             means2D = screenspace_points,
@@ -323,9 +283,6 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
             cov3D_precomp = None)
 
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
-    if probe_jnd_grad:
-        return {"render": rendered_image, "gpi": gpi, "opacity": opacity,
-                "mask": mask, "the_mask": the_mask}
     if is_training:
         return {"render": rendered_image,
                 "viewspace_points": screenspace_points,

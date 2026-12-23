@@ -1,0 +1,281 @@
+2026-12-24 02:30:29,416 - INFO: args: Namespace(sh_degree=3, feat_dim=50, n_offsets=10, voxel_size=0.001, update_depth=3, update_init_factor=4, update_hierachy_factor=4, use_feat_bank=False, source_path='/root/autodl-tmp/data/nerf_synthetic/materials', model_path='/root/autodl-tmp/KLT-GS/outputs_nerf_synthetic_v2/materials', images='images', resolution=-1, white_background=False, data_device='cuda', eval=True, lod=0, iterations=30000, position_lr_init=0.0, position_lr_final=0.0, position_lr_delay_mult=0.01, position_lr_max_steps=30000, offset_lr_init=0.01, offset_lr_final=0.0001, offset_lr_delay_mult=0.01, offset_lr_max_steps=30000, mask_lr_init=0.01, mask_lr_final=8e-05, mask_lr_delay_mult=0.01, mask_lr_max_steps=30000, feature_lr=0.0075, opacity_lr=0.02, scaling_lr=0.007, rotation_lr=0.002, mlp_opacity_lr_init=0.002, mlp_opacity_lr_final=2e-05, mlp_opacity_lr_delay_mult=0.01, mlp_opacity_lr_max_steps=30000, mlp_cov_lr_init=0.004, mlp_cov_lr_final=0.004, mlp_cov_lr_delay_mult=0.01, mlp_cov_lr_max_steps=30000, mlp_color_lr_init=0.008, mlp_color_lr_final=5e-05, mlp_color_lr_delay_mult=0.01, mlp_color_lr_max_steps=30000, mlp_featurebank_lr_init=0.01, mlp_featurebank_lr_final=1e-05, mlp_featurebank_lr_delay_mult=0.01, mlp_featurebank_lr_max_steps=30000, encoding_xyz_lr_init=0.005, encoding_xyz_lr_final=1e-05, encoding_xyz_lr_delay_mult=0.33, encoding_xyz_lr_max_steps=30000, mlp_grid_lr_init=0.005, mlp_grid_lr_final=1e-05, mlp_grid_lr_delay_mult=0.01, mlp_grid_lr_max_steps=30000, mlp_deform_lr_init=0.005, mlp_deform_lr_final=0.0005, mlp_deform_lr_delay_mult=0.01, mlp_deform_lr_max_steps=30000, mlp_hyp_lr_init=0.005, mlp_hyp_lr_final=0.0005, mlp_hyp_lr_delay_mult=0.01, mlp_hyp_lr_max_steps=30000, percent_dense=0.01, lambda_dssim=0.2, start_stat=500, update_from=1500, update_interval=100, update_until=15000, min_opacity=0.005, success_threshold=0.8, densify_grad_threshold=0.0002, convert_SHs_python=False, compute_cov3D_python=False, debug=False, ip='127.0.0.1', port=6009, debug_from=-1, detect_anomaly=False, warmup=False, use_wandb=False, test_iterations=[30000], save_iterations=[30000, 30000], quiet=False, checkpoint_iterations=[], start_checkpoint=None, gpu='-1', log2=13, log2_2D=15, n_features=4, lmbda=0.001, use_klt_gs=True, enable_aap=False, enable_ddt=False, klt_beta=0.1, klt_eta=0.9, klt_api_cap_quantile=0.96, klt_alpha=0.2, klt_lmap_dir='/root/autodl-tmp/data/nerf_synthetic/materials/klt_lmaps', klt_prune_iter=15000, klt_ddt_iter=15000)
+2026-12-24 02:30:29,416 - INFO: Optimizing /root/autodl-tmp/KLT-GS/outputs_nerf_synthetic_v2/materials
+2026-12-24 02:30:42,909 - INFO: [KLT-GS] Enabled (AAP=True, DDT=True, beta=0.1, eta=0.9, alpha=0.2, prune_iter=15000, ddt_iter=15000)
+2026-12-24 02:30:46,735 - INFO: [KLT-GS] Loaded/computed 100 L-maps | Scene average CPC L = 9.36
+2026-12-24 02:38:43,195 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:38:43,196 - INFO: 
+-----[ITER 11000] bits info: bit_per_feat_param=2.4691367149353027, anchor_num=43553, ttl_size_feat_MB=0.6409782847498491-----
+2026-12-24 02:38:43,196 - INFO: 
+-----[ITER 11000] bits info: bit_per_scaling_param=7.950498580932617, anchor_num=43553, ttl_size_scaling_MB=0.24767021991874572-----
+2026-12-24 02:38:43,196 - INFO: 
+-----[ITER 11000] bits info: bit_per_offsets_param=3.0776243209838867, anchor_num=43553, ttl_size_offsets_MB=0.4793635799353524-----
+2026-12-24 02:38:43,197 - INFO: 
+-----[ITER 11000] bits info: bit_per_param=3.0638203620910645, anchor_num=43553, ttl_size_MB=1.3680120846039472-----
+2026-12-24 02:38:43,197 - INFO: 
+-----[ITER 11000] bits info: 1_rate_mask=0.9999989867210388, mask_numel=43553, mask_size_MB=3.822286998911295e-06-----
+2026-12-24 02:39:57,527 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:39:57,528 - INFO: 
+-----[ITER 12000] bits info: bit_per_feat_param=2.551811695098877, anchor_num=44472, ttl_size_feat_MB=0.6764183622863129-----
+2026-12-24 02:39:57,528 - INFO: 
+-----[ITER 12000] bits info: bit_per_scaling_param=8.242226600646973, anchor_num=44472, ttl_size_scaling_MB=0.2621757755641738-----
+2026-12-24 02:39:57,528 - INFO: 
+-----[ITER 12000] bits info: bit_per_offsets_param=2.865243911743164, anchor_num=44472, ttl_size_offsets_MB=0.45570061412945506-----
+2026-12-24 02:39:57,529 - INFO: 
+-----[ITER 12000] bits info: bit_per_param=3.0581538677215576, anchor_num=44472, ttl_size_MB=1.3942947519799418-----
+2026-12-24 02:39:57,529 - INFO: 
+-----[ITER 12000] bits info: 1_rate_mask=0.9999989867210388, mask_numel=44472, mask_size_MB=3.822447069978807e-06-----
+2026-12-24 02:41:12,150 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:41:12,150 - INFO: 
+-----[ITER 13000] bits info: bit_per_feat_param=2.4127113819122314, anchor_num=45266, ttl_size_feat_MB=0.6509649360992853-----
+2026-12-24 02:41:12,151 - INFO: 
+-----[ITER 13000] bits info: bit_per_scaling_param=7.884551525115967, anchor_num=45266, ttl_size_scaling_MB=0.2552762813586469-----
+2026-12-24 02:41:12,151 - INFO: 
+-----[ITER 13000] bits info: bit_per_offsets_param=2.6333582401275635, anchor_num=45266, ttl_size_offsets_MB=0.42629812037091597-----
+2026-12-24 02:41:12,151 - INFO: 
+-----[ITER 13000] bits info: bit_per_param=2.8714375495910645, anchor_num=45266, ttl_size_MB=1.3325393378288481-----
+2026-12-24 02:41:12,152 - INFO: 
+-----[ITER 13000] bits info: 1_rate_mask=0.9999989867210388, mask_numel=45266, mask_size_MB=3.8225857679208275e-06-----
+2026-12-24 02:42:26,676 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:42:26,677 - INFO: 
+-----[ITER 14000] bits info: bit_per_feat_param=2.474318027496338, anchor_num=46017, ttl_size_feat_MB=0.6786626140552698-----
+2026-12-24 02:42:26,677 - INFO: 
+-----[ITER 14000] bits info: bit_per_scaling_param=7.801051139831543, anchor_num=46017, ttl_size_scaling_MB=0.25676319859144314-----
+2026-12-24 02:42:26,677 - INFO: 
+-----[ITER 14000] bits info: bit_per_offsets_param=2.5193686485290527, anchor_num=46017, ttl_size_offsets_MB=0.4146115318513921-----
+2026-12-24 02:42:26,678 - INFO: 
+-----[ITER 14000] bits info: bit_per_param=2.861665964126587, anchor_num=46017, ttl_size_MB=1.350037344498105-----
+2026-12-24 02:42:26,678 - INFO: 
+-----[ITER 14000] bits info: 1_rate_mask=0.9999989867210388, mask_numel=46017, mask_size_MB=3.822716280410532e-06-----
+2026-12-24 02:43:41,455 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:43:41,456 - INFO: 
+-----[ITER 15000] bits info: bit_per_feat_param=2.482802391052246, anchor_num=46712, ttl_size_feat_MB=0.6912747936894448-----
+2026-12-24 02:43:41,456 - INFO: 
+-----[ITER 15000] bits info: bit_per_scaling_param=6.707977771759033, anchor_num=46712, ttl_size_scaling_MB=0.22412041974621388-----
+2026-12-24 02:43:41,456 - INFO: 
+-----[ITER 15000] bits info: bit_per_offsets_param=2.4419946670532227, anchor_num=46712, ttl_size_offsets_MB=0.40794773657580663-----
+2026-12-24 02:43:41,456 - INFO: 
+-----[ITER 15000] bits info: bit_per_param=2.7633471488952637, anchor_num=46712, ttl_size_MB=1.3233429500114653-----
+2026-12-24 02:43:41,457 - INFO: 
+-----[ITER 15000] bits info: 1_rate_mask=0.9999989867210388, mask_numel=46712, mask_size_MB=3.822837697953219e-06-----
+2026-12-24 02:43:42,216 - INFO: 
+[KLT-GS][ITER 15000] AAP Pruning: 46712 -> 18392 anchors (Prune_Ratio = 60.63%, zero_API = 1098, eta = 0.9, scan_time = 0.70s)
+2026-12-24 02:43:42,219 - INFO: 
+[KLT-GS][ITER 15000] DDT Activated: Dim_mean = 20.84, Dim_Var = 2.65 (max_dim = 50)
+2026-12-24 02:44:49,122 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:44:49,122 - INFO: 
+-----[ITER 16000] bits info: bit_per_feat_param=1.7998541593551636, anchor_num=18392, ttl_size_feat_MB=0.19730876504695516-----
+2026-12-24 02:44:49,122 - INFO: 
+-----[ITER 16000] bits info: bit_per_scaling_param=6.970146656036377, anchor_num=18392, ttl_size_scaling_MB=0.09169216439568117-----
+2026-12-24 02:44:49,123 - INFO: 
+-----[ITER 16000] bits info: bit_per_offsets_param=2.6927947998046875, anchor_num=18392, ttl_size_offsets_MB=0.177118356077699-----
+2026-12-24 02:44:49,123 - INFO: 
+-----[ITER 16000] bits info: bit_per_param=2.4720630645751953, anchor_num=18392, ttl_size_MB=0.4661192855203353-----
+2026-12-24 02:44:49,124 - INFO: 
+-----[ITER 16000] bits info: 1_rate_mask=0.9999989867210388, mask_numel=18392, mask_size_MB=3.817902324954048e-06-----
+2026-12-24 02:45:55,715 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:45:55,715 - INFO: 
+-----[ITER 17000] bits info: bit_per_feat_param=1.9341613054275513, anchor_num=18392, ttl_size_feat_MB=0.21203216749086096-----
+2026-12-24 02:45:55,716 - INFO: 
+-----[ITER 17000] bits info: bit_per_scaling_param=6.526060581207275, anchor_num=18392, ttl_size_scaling_MB=0.08585021939961734-----
+2026-12-24 02:45:55,716 - INFO: 
+-----[ITER 17000] bits info: bit_per_offsets_param=2.684351682662964, anchor_num=18392, ttl_size_offsets_MB=0.17656301074339353-----
+2026-12-24 02:45:55,716 - INFO: 
+-----[ITER 17000] bits info: bit_per_param=2.5162205696105957, anchor_num=18392, ttl_size_MB=0.47444539763387183-----
+2026-12-24 02:45:55,717 - INFO: 
+-----[ITER 17000] bits info: 1_rate_mask=0.9998912811279297, mask_numel=18392, mask_size_MB=7.297851425391855e-06-----
+2026-12-24 02:47:02,313 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:47:02,314 - INFO: 
+-----[ITER 18000] bits info: bit_per_feat_param=2.208218574523926, anchor_num=18392, ttl_size_feat_MB=0.24207565797951247-----
+2026-12-24 02:47:02,314 - INFO: 
+-----[ITER 18000] bits info: bit_per_scaling_param=7.348735809326172, anchor_num=18392, ttl_size_scaling_MB=0.09667249846825143-----
+2026-12-24 02:47:02,314 - INFO: 
+-----[ITER 18000] bits info: bit_per_offsets_param=2.6140122413635254, anchor_num=18392, ttl_size_offsets_MB=0.17193643978771433-----
+2026-12-24 02:47:02,315 - INFO: 
+-----[ITER 18000] bits info: bit_per_param=2.7084155082702637, anchor_num=18392, ttl_size_MB=0.5106845962354782-----
+2026-12-24 02:47:02,315 - INFO: 
+-----[ITER 18000] bits info: 1_rate_mask=0.9998912811279297, mask_numel=18392, mask_size_MB=7.297851425391855e-06-----
+2026-12-24 02:48:08,487 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:48:08,488 - INFO: 
+-----[ITER 19000] bits info: bit_per_feat_param=2.095674514770508, anchor_num=18392, ttl_size_feat_MB=0.22973803088461864-----
+2026-12-24 02:48:08,488 - INFO: 
+-----[ITER 19000] bits info: bit_per_scaling_param=6.85373067855835, anchor_num=18392, ttl_size_scaling_MB=0.09016071413043392-----
+2026-12-24 02:48:08,488 - INFO: 
+-----[ITER 19000] bits info: bit_per_offsets_param=2.5903475284576416, anchor_num=18392, ttl_size_offsets_MB=0.17037989524624209-----
+2026-12-24 02:48:08,488 - INFO: 
+-----[ITER 19000] bits info: bit_per_param=2.6001923084259033, anchor_num=18392, ttl_size_MB=0.49027864026129464-----
+2026-12-24 02:48:08,489 - INFO: 
+-----[ITER 19000] bits info: 1_rate_mask=0.9997281432151794, mask_numel=18392, mask_size_MB=1.1734581676137168e-05-----
+2026-12-24 02:49:13,760 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:49:13,760 - INFO: 
+-----[ITER 20000] bits info: bit_per_feat_param=2.1143758296966553, anchor_num=18392, ttl_size_feat_MB=0.23178815996516278-----
+2026-12-24 02:49:13,760 - INFO: 
+-----[ITER 20000] bits info: bit_per_scaling_param=6.087541103363037, anchor_num=18392, ttl_size_scaling_MB=0.0800815028951547-----
+2026-12-24 02:49:13,761 - INFO: 
+-----[ITER 20000] bits info: bit_per_offsets_param=2.5265982151031494, anchor_num=18392, ttl_size_offsets_MB=0.16618678941313192-----
+2026-12-24 02:49:13,761 - INFO: 
+-----[ITER 20000] bits info: bit_per_param=2.535372257232666, anchor_num=18392, ttl_size_MB=0.4780564522734494-----
+2026-12-24 02:49:13,762 - INFO: 
+-----[ITER 20000] bits info: 1_rate_mask=0.999510645866394, mask_numel=18392, mask_size_MB=1.716052065603435e-05-----
+2026-12-24 02:50:23,087 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:50:23,087 - INFO: 
+-----[ITER 21000] bits info: bit_per_feat_param=1.8797259330749512, anchor_num=18392, ttl_size_feat_MB=0.20606469727226795-----
+2026-12-24 02:50:23,087 - INFO: 
+-----[ITER 21000] bits info: bit_per_scaling_param=6.8455071449279785, anchor_num=18392, ttl_size_scaling_MB=0.09005253368104604-----
+2026-12-24 02:50:23,088 - INFO: 
+-----[ITER 21000] bits info: bit_per_offsets_param=2.5399277210235596, anchor_num=18392, ttl_size_offsets_MB=0.16706353656672945-----
+2026-12-24 02:50:23,088 - INFO: 
+-----[ITER 21000] bits info: bit_per_param=2.4564785957336426, anchor_num=18392, ttl_size_MB=0.46318076752004345-----
+2026-12-24 02:50:23,088 - INFO: 
+-----[ITER 21000] bits info: 1_rate_mask=0.9994562864303589, mask_numel=18392, mask_size_MB=1.8462138541508466e-05-----
+2026-12-24 02:51:32,327 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:51:32,327 - INFO: 
+-----[ITER 22000] bits info: bit_per_feat_param=2.0517020225524902, anchor_num=18392, ttl_size_feat_MB=0.2249175524639213-----
+2026-12-24 02:51:32,327 - INFO: 
+-----[ITER 22000] bits info: bit_per_scaling_param=6.490973472595215, anchor_num=18392, ttl_size_scaling_MB=0.08538864906404342-----
+2026-12-24 02:51:32,328 - INFO: 
+-----[ITER 22000] bits info: bit_per_offsets_param=2.516407012939453, anchor_num=18392, ttl_size_offsets_MB=0.16551646393054398-----
+2026-12-24 02:51:32,328 - INFO: 
+-----[ITER 22000] bits info: bit_per_param=2.5235249996185303, anchor_num=18392, ttl_size_MB=0.4758226654585087-----
+2026-12-24 02:51:32,328 - INFO: 
+-----[ITER 22000] bits info: 1_rate_mask=0.9993475675582886, mask_numel=18392, mask_size_MB=2.1015242964494973e-05-----
+2026-12-24 02:52:40,684 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:52:40,684 - INFO: 
+-----[ITER 23000] bits info: bit_per_feat_param=1.8547979593276978, anchor_num=18392, ttl_size_feat_MB=0.20333197157356153-----
+2026-12-24 02:52:40,685 - INFO: 
+-----[ITER 23000] bits info: bit_per_scaling_param=6.263235092163086, anchor_num=18392, ttl_size_scaling_MB=0.08239275442247163-----
+2026-12-24 02:52:40,685 - INFO: 
+-----[ITER 23000] bits info: bit_per_offsets_param=2.49751615524292, anchor_num=18392, ttl_size_offsets_MB=0.16427391932211322-----
+2026-12-24 02:52:40,685 - INFO: 
+-----[ITER 23000] bits info: bit_per_param=2.3865673542022705, anchor_num=18392, ttl_size_MB=0.4499986453181464-----
+2026-12-24 02:52:40,686 - INFO: 
+-----[ITER 23000] bits info: 1_rate_mask=0.9992387890815735, mask_numel=18392, mask_size_MB=2.351071270823013e-05-----
+2026-12-24 02:53:49,382 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:53:49,383 - INFO: 
+-----[ITER 24000] bits info: bit_per_feat_param=1.9868658781051636, anchor_num=18392, ttl_size_feat_MB=0.2178098990327726-----
+2026-12-24 02:53:49,383 - INFO: 
+-----[ITER 24000] bits info: bit_per_scaling_param=6.177931308746338, anchor_num=18392, ttl_size_scaling_MB=0.08127058455738734-----
+2026-12-24 02:53:49,383 - INFO: 
+-----[ITER 24000] bits info: bit_per_offsets_param=2.470496654510498, anchor_num=18392, ttl_size_offsets_MB=0.16249671388777642-----
+2026-12-24 02:53:49,383 - INFO: 
+-----[ITER 24000] bits info: bit_per_param=2.44797420501709, anchor_num=18392, ttl_size_MB=0.46157719747793635-----
+2026-12-24 02:53:49,384 - INFO: 
+-----[ITER 24000] bits info: 1_rate_mask=0.999075710773468, mask_numel=18392, mask_size_MB=2.7163390768691897e-05-----
+2026-12-24 02:54:57,239 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:54:57,240 - INFO: 
+-----[ITER 25000] bits info: bit_per_feat_param=2.1163980960845947, anchor_num=18392, ttl_size_feat_MB=0.2320098506402246-----
+2026-12-24 02:54:57,240 - INFO: 
+-----[ITER 25000] bits info: bit_per_scaling_param=6.06304407119751, anchor_num=18392, ttl_size_scaling_MB=0.07975924484071584-----
+2026-12-24 02:54:57,240 - INFO: 
+-----[ITER 25000] bits info: bit_per_offsets_param=2.4450902938842773, anchor_num=18392, ttl_size_offsets_MB=0.16082561261100636-----
+2026-12-24 02:54:57,240 - INFO: 
+-----[ITER 25000] bits info: bit_per_param=2.5064055919647217, anchor_num=18392, ttl_size_MB=0.4725947080919468-----
+2026-12-24 02:54:57,241 - INFO: 
+-----[ITER 25000] bits info: 1_rate_mask=0.9988038539886475, mask_numel=18392, mask_size_MB=3.305461359559558e-05-----
+2026-12-24 02:56:05,490 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:56:05,490 - INFO: 
+-----[ITER 26000] bits info: bit_per_feat_param=2.2089829444885254, anchor_num=18392, ttl_size_feat_MB=0.24215945193191146-----
+2026-12-24 02:56:05,491 - INFO: 
+-----[ITER 26000] bits info: bit_per_scaling_param=5.832512855529785, anchor_num=18392, ttl_size_scaling_MB=0.07672661049764429-----
+2026-12-24 02:56:05,491 - INFO: 
+-----[ITER 26000] bits info: bit_per_offsets_param=2.4682583808898926, anchor_num=18392, ttl_size_offsets_MB=0.16234949162480916-----
+2026-12-24 02:56:05,491 - INFO: 
+-----[ITER 26000] bits info: bit_per_param=2.552232265472412, anchor_num=18392, ttl_size_MB=0.4812355540543649-----
+2026-12-24 02:56:05,492 - INFO: 
+-----[ITER 26000] bits info: 1_rate_mask=0.9986950755119324, mask_numel=18392, mask_size_MB=3.5353416024008766e-05-----
+2026-12-24 02:57:13,161 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:57:13,161 - INFO: 
+-----[ITER 27000] bits info: bit_per_feat_param=2.0234549045562744, anchor_num=18392, ttl_size_feat_MB=0.2218209660327375-----
+2026-12-24 02:57:13,162 - INFO: 
+-----[ITER 27000] bits info: bit_per_scaling_param=5.947513580322266, anchor_num=18392, ttl_size_scaling_MB=0.07823944313713582-----
+2026-12-24 02:57:13,162 - INFO: 
+-----[ITER 27000] bits info: bit_per_offsets_param=2.4080026149749756, anchor_num=18392, ttl_size_offsets_MB=0.15838617358667761-----
+2026-12-24 02:57:13,162 - INFO: 
+-----[ITER 27000] bits info: bit_per_param=2.431370735168457, anchor_num=18392, ttl_size_MB=0.4584465827565509-----
+2026-12-24 02:57:13,163 - INFO: 
+-----[ITER 27000] bits info: 1_rate_mask=0.9986407160758972, mask_numel=18392, mask_size_MB=3.649189602583647e-05-----
+2026-12-24 02:58:21,099 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:58:21,100 - INFO: 
+-----[ITER 28000] bits info: bit_per_feat_param=2.018965244293213, anchor_num=18392, ttl_size_feat_MB=0.22132878764296038-----
+2026-12-24 02:58:21,100 - INFO: 
+-----[ITER 28000] bits info: bit_per_scaling_param=5.920042037963867, anchor_num=18392, ttl_size_scaling_MB=0.07787805545012816-----
+2026-12-24 02:58:21,100 - INFO: 
+-----[ITER 28000] bits info: bit_per_offsets_param=2.4418559074401855, anchor_num=18392, ttl_size_offsets_MB=0.16061287110915146-----
+2026-12-24 02:58:21,100 - INFO: 
+-----[ITER 28000] bits info: bit_per_param=2.4386534690856934, anchor_num=18392, ttl_size_MB=0.45981971420224-----
+2026-12-24 02:58:21,101 - INFO: 
+-----[ITER 28000] bits info: 1_rate_mask=0.9985863566398621, mask_numel=18392, mask_size_MB=3.762348569580354e-05-----
+2026-12-24 02:59:29,593 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 02:59:29,593 - INFO: 
+-----[ITER 29000] bits info: bit_per_feat_param=2.1027767658233643, anchor_num=18392, ttl_size_feat_MB=0.23051661418094227-----
+2026-12-24 02:59:29,593 - INFO: 
+-----[ITER 29000] bits info: bit_per_scaling_param=5.804416656494141, anchor_num=18392, ttl_size_scaling_MB=0.07635700546234148-----
+2026-12-24 02:59:29,594 - INFO: 
+-----[ITER 29000] bits info: bit_per_offsets_param=2.4184927940368652, anchor_num=18392, ttl_size_offsets_MB=0.1590761642501093-----
+2026-12-24 02:59:29,594 - INFO: 
+-----[ITER 29000] bits info: bit_per_param=2.4711639881134033, anchor_num=18392, ttl_size_MB=0.46594978389339303-----
+2026-12-24 02:59:29,594 - INFO: 
+-----[ITER 29000] bits info: 1_rate_mask=0.9984232187271118, mask_numel=18392, mask_size_MB=4.097946293768473e-05-----
+2026-12-24 03:00:39,013 - INFO: 
+----------------------------------------------------------------------------------------
+2026-12-24 03:00:39,014 - INFO: 
+-----[ITER 30000] bits info: bit_per_feat_param=2.015843152999878, anchor_num=18392, ttl_size_feat_MB=0.22098652881368253-----
+2026-12-24 03:00:39,014 - INFO: 
+-----[ITER 30000] bits info: bit_per_scaling_param=5.958956241607666, anchor_num=18392, ttl_size_scaling_MB=0.07838997115777602-----
+2026-12-24 03:00:39,015 - INFO: 
+-----[ITER 30000] bits info: bit_per_offsets_param=2.4206111431121826, anchor_num=18392, ttl_size_offsets_MB=0.1592154984859917-----
+2026-12-24 03:00:39,015 - INFO: 
+-----[ITER 30000] bits info: bit_per_param=2.4321420192718506, anchor_num=18392, ttl_size_MB=0.45859199845745025-----
+2026-12-24 03:00:39,016 - INFO: 
+-----[ITER 30000] bits info: 1_rate_mask=0.9982057809829712, mask_numel=18392, mask_size_MB=4.537168570095673e-05-----
+2026-12-24 03:00:39,071 - INFO: 
+Estimated sizes in MB: anchor 0.1051, feat 0.2213, scaling 0.0774, offsets 0.1593, hash 0.0221, masks 0.0219, MLPs 0.2028, Total 0.8098
+2026-12-24 03:00:39,610 - INFO: 
+Encoded sizes in MB: anchor 0.0337, feat 0.2139, scaling 0.0772, offsets 0.1595, hash 0.0229, masks 0.022, MLPs 0.2028, Total 0.7319, EncTime 0.5385
+Encoded time in s: anchor 0.1002, feat 0.232, scaling 0.0648, offsets 0.0908, hash 0.0065, masks 0.0069, Total 0.5385
+2026-12-24 03:00:40,307 - INFO: 
+DecTime 0.6952
+Decoded time in s: anchor 0.0606, feat 0.3252, scaling 0.1129, offsets 0.1548, hash 0.0113, masks 0.008, Total 0.6952
+2026-12-24 03:01:07,007 - INFO: 
+[ITER 30000] Evaluating test: L1 0.00866349732503295 PSNR 30.02521273612976 ssim 0.9577118021249771 lpips 0.047087179683148864
+2026-12-24 03:01:07,007 - INFO: Test FPS: 326.20227
+2026-12-24 03:01:09,593 - INFO: 
+[ITER 30000] Evaluating train: L1 0.006004943791776896 PSNR 32.59002685546875 ssim 0.9764068722724915 lpips 0.03717806339263916
+2026-12-24 03:01:09,594 - INFO: Test FPS: 341.86749
+2026-12-24 03:01:09,611 - INFO: 
+[ITER 30000] Saving Gaussians
+2026-12-24 03:01:09,785 - INFO: 
+ Total Training time: 1781.183293581009
+2026-12-24 03:01:09,788 - INFO: 
+Training complete.
+2026-12-24 03:01:09,789 - INFO: 
+Starting Rendering~
+2026-12-24 03:02:02,899 - INFO: Test FPS: [1;35m423.51437[0m
+2026-12-24 03:02:02,903 - INFO: 
+Rendering complete.
+2026-12-24 03:02:02,903 - INFO: 
+ Starting evaluation...
+2026-12-24 03:02:14,079 - INFO: model_paths: [1;35m/root/autodl-tmp/KLT-GS/outputs_nerf_synthetic_v2/materials[0m
+2026-12-24 03:02:14,111 - INFO:   SSIM : [1;35m   0.9575844[0m
+2026-12-24 03:02:14,113 - INFO:   PSNR : [1;35m  29.9875050[0m
+2026-12-24 03:02:14,114 - INFO:   LPIPS: [1;35m   0.0468829[0m
+2026-12-24 03:02:14,127 - INFO: 
+Evaluating complete.

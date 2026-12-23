@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **模块一：块级 KLT-CPC 感知图（`L-map`）** | `klt_gs/klt_cpc.py`<br>`scripts/precompute_lmap.py` | **Section 4.1**：亮度转换 → $8\times 8$ 非重叠分块 → KLT 主成分变换 + KLT-JND Weibull 模型（$\beta=894.16, \eta=0.99805$）计算每块 CPC 数量 $L \in [1, 64]$ 并生成全图 `L-map`。 |
 | **模块二：CUDA 光栅化反投射（`GPI` & `GPS`）** | `submodules/diff-gaussian-rasterization/`<br>(`cuda_rasterizer/forward.{h,cu}`, `rasterizer.{h,cu}`, `rasterize_points.{h,cu}`, `ext.cpp`, `diff_gaussian_rasterization/__init__.py`) | **Eq. (1) & Eq. (9)**：在不破坏原版 `rasterize_gaussians` 接口的前提下，新增 `rasterize_gaussians_klt` 在前向 alpha-blending 时同步用 `atomicAdd` 累计每个高斯的 $\text{GPI}_i = \sum O_i L(p)^\beta T_p \alpha_i(p)$ 与 $\text{GPS}_i = \frac{1}{N_i}\sum L(p)$。 |
-| **模块三：`AAP` 剪枝与 `DDT` 动态维数截断** | `klt_gs/pruning_and_ddt.py`<br>`scene/gaussian_model.py`<br>`gaussian_renderer/__init__.py`<br>`train.py` | **Eq. (2)-(4) & Eq. (8)-(11)**：<br>1. `accumulate_klt_stats`：子高斯聚合成锚点 `API`（累加）与有效高斯 `Avg_GPS`（EMA $\alpha=0.2$ 更新 `APS`）；<br>2. `apply_klt_aap_pruning`：加密结束后按累计 `API` 保留头部 $\eta=0.9$ 锚点；<br>3. `apply_klt_ddt`：代入 $d = 16.5 + 0.8 e^{0.055 \cdot \text{APS}^T}$ 构造 50 维前 $d$ 位为 1 的二值掩码，保持共享 MLP 与 HAC++ 解码器 100% 兼容。 |
+| **模块三：`AAP` 剪枝与 `DDT` 动态维数截断** | `klt_gs/pruning_and_ddt.py`<br>`scene/gaussian_model.py`<br>`gaussian_renderer/__init__.py`<br>`train.py` | **Eq. (2)-(4) & Eq. (8)-(11)**：<br>1. `update_klt_aps`：有效高斯 `Avg_GPS` 经 EMA（$\alpha=0.2$）更新每锚点 `APS`；<br>2. `compute_klt_api_over_views` + `apply_klt_aap_pruning`：加密结束后对全部训练视角单轮遍历求和得收敛 `API`，保留头部 $\eta=0.9$ 锚点；<br>3. `apply_klt_ddt`：代入 $d = 16.5 + 0.8 e^{0.055 \cdot \text{APS}^T}$ 构造 50 维前 $d$ 位为 1 的二值掩码，保持共享 MLP 与 HAC++ 解码器 100% 兼容。 |
 | **验证与一键脚本** | `tests/test_klt_gs_math.py`<br>`scripts/run_klt_gs_ablation.sh` | Mac CPU 静态语法与数学验证脚本 + Linux GPU 服务器 Table 4 四组消融一键运行脚本。 |
 
 ---
@@ -23,13 +23,11 @@
 conda env create -f environment.yml
 conda activate HAC_plus
 
-# 2. 编译安装其他子模块 + 我们改造后的 diff-gaussian-rasterization
+# 2. 直接编译已解压并集成兼容/KLT-GS 补丁的四个子模块
 cd submodules
-unzip -q simple-knn.zip && pip install -e simple-knn --no-build-isolation
-unzip -q gridencoder.zip && pip install -e gridencoder --no-build-isolation
-unzip -q arithmetic.zip && pip install -e arithmetic --no-build-isolation
-
-# 关键：直接编译已解压并集成 KLT-GS 反投射的 diff-gaussian-rasterization 目录！
+pip install -e simple-knn --no-build-isolation
+pip install -e gridencoder --no-build-isolation
+pip install -e arithmetic --no-build-isolation
 pip install -e diff-gaussian-rasterization --no-build-isolation
 cd ..
 
@@ -38,13 +36,13 @@ cd ..
 
 ### 第 2 步：运行单场景快速验证（推荐先跑 `NeRF_Synthetic/lego`，约 10~15 分钟）
 ```bash
-# 跑完整 KLT-GS（首次运行会自动计算并缓存 L-map，无需手动预处理）
+# 跑完整 KLT-GS（首次运行会自动计算并缓存 L-map，无需手动预处理；若更新了 klt_cpc.py 请先清理旧 klt_lmaps 缓存）
 python train.py \
   -s /path/to/nerf_synthetic/lego \
   -m outputs_klt_gs/lego/klt_gs_full \
-  --eval \
+  --eval --lod 0 --voxel_size 0.001 --update_init_factor 4 \
   --gpu 0 \
-  --lmbda 0.004 \
+  --lmbda 0.001 --mask_lr_final 0.00008 \
   --use_klt_gs \
   --klt_beta 0.1 \
   --klt_eta 0.9 \

@@ -8,7 +8,12 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from klt_gs.klt_cpc import compute_patchwise_klt_lmap, compute_image_klt_cpc, weibull_pdf
+from klt_gs.klt_cpc import (
+    compute_patchwise_klt_lmap,
+    compute_image_klt_cpc,
+    weibull_pdf,
+    _cpc_from_energy,
+)
 
 
 def test_python_syntax():
@@ -42,7 +47,16 @@ def test_klt_cpc_lmap():
     assert l_odd.shape == (101, 137)
     assert l_odd.min() >= 1.0 and l_odd.max() <= 64.0
     assert l_odd.mean() > 30.0, f"Random noise should have high L, got {l_odd.mean():.2f}"
-    print(f"[PASS] KLT-CPC L-map: flat=1.0, noisy 101x137 mean L={l_odd.mean():.2f} in [1, 64].")
+
+    # Verify exact 1-based KLT-JND Eq. (8)-(11) Weibull expectation (no off-by-one, no invented *p)
+    e = np.zeros(64, dtype=np.float64)
+    e[:10] = np.array([0.90, 0.04, 0.02, 0.015, 0.01, 0.006, 0.004, 0.0025, 0.0015, 0.001])
+    p_cum = np.cumsum(e / e.sum())
+    w = weibull_pdf(p_cum)
+    expected_L = math.ceil(float(np.sum(np.arange(1, 65) * w) / np.sum(w)))
+    got_L = float(_cpc_from_energy(e))
+    assert got_L == expected_L, f"Expected exact KLT-JND L={expected_L}, got {got_L}"
+    print(f"[PASS] KLT-CPC L-map: flat=1.0, noisy 101x137 mean L={l_odd.mean():.2f}, exact KLT-JND L={got_L}.")
 
 
 def test_eq8_cpc_to_dim():
@@ -102,6 +116,14 @@ def test_torch_pruning_and_ddt_if_available():
     prune_mask = compute_api_prune_mask(api, eta=0.9)
     assert prune_mask.tolist() == [False, False, False, True, True, True, True]
 
+    # Verify giant initial-anchor outlier cap prevents top 1% monsters from starving fine anchors
+    monster_api = torch.ones(200, dtype=torch.float32) * 10.0
+    monster_api[:2] = 20000.0  # without cap, 2/200 anchors alone exceed 0.9 * total_api!
+    raw_mask = compute_api_prune_mask(monster_api, eta=0.9, max_quantile=1.0)
+    capped_mask = compute_api_prune_mask(monster_api, eta=0.9, max_quantile=0.96)
+    assert (~raw_mask).sum().item() == 2
+    assert (~capped_mask).sum().item() >= 170, f"Expected outlier cap to protect fine anchors, kept {(~capped_mask).sum().item()}"
+
     aps = torch.tensor([17.53, 42.14, 59.67])
     dims = compute_ddt_dimensions(aps, max_dim=50)
     mask = build_ddt_binary_mask(dims, feat_dim=50)
@@ -117,8 +139,9 @@ def test_torch_pruning_and_ddt_if_available():
 
 
 def test_single_pass_api_and_no_iter_accumulation():
-    """Verify accumulate_klt_stats updates APS EMA only (never klt_api_accum) and
-    compute_klt_api_over_views sums converged per-view API deterministically at step=0."""
+    """Verify update_klt_aps updates APS EMA only (never klt_api_accum),
+    compute_klt_api_over_views sums converged per-view API deterministically at step=0,
+    and apply_klt_ddt zeroes both truncated features and stale Adam moments."""
     try:
         import importlib.util
         from types import SimpleNamespace
@@ -140,21 +163,29 @@ def test_single_pass_api_and_no_iter_accumulation():
     cls = mod.GaussianModel
     pc = cls.__new__(cls)
     torch.nn.Module.__init__(pc)
+    pc.feat_dim = 50
     pc.n_offsets = 2
     pc.voxel_size = 0.001
     pc.decoded_version = True
     pc.use_feat_bank = False
     pc._anchor = torch.nn.Parameter(torch.zeros(3, 3))
+    pc._anchor_feat = torch.nn.Parameter(torch.ones(3, 50))
     pc.klt_api_accum = torch.zeros(3, 1)
     pc.klt_aps_ema = torch.zeros(3, 1)
     pc.klt_aps_observed = torch.zeros(3, 1, dtype=torch.bool)
+    pc.klt_dim_mask = None
+    pc.klt_ddt_active = False
+    pc.optimizer = torch.optim.Adam([pc._anchor_feat], lr=1e-2)
+    pc.optimizer.state[pc._anchor_feat] = {
+        "exp_avg": torch.ones(3, 50),
+        "exp_avg_sq": torch.ones(3, 50),
+    }
     for name in ("mlp_opacity", "mlp_cov", "mlp_color", "encoding_xyz", "mlp_grid", "mlp_deform"):
         setattr(pc, name, torch.nn.Linear(1, 1))
     pc.eval()
 
-    # 1. Per-step accumulate_klt_stats must update APS EMA but leave klt_api_accum untouched
-    pc.accumulate_klt_stats(
-        gpi=torch.tensor([99.0, 88.0]),
+    # 1. Per-step update_klt_aps must update APS EMA but leave klt_api_accum untouched
+    pc.update_klt_aps(
         gps=torch.tensor([20.0, 40.0]),
         offset_selection_mask=torch.tensor([True, True, False, False]),
         anchor_visible_mask=torch.tensor([True, True, False]),
@@ -188,7 +219,14 @@ def test_single_pass_api_and_no_iter_accumulation():
     # Anchor 0: 5+3+2=10; Anchor 1 (dead): 0; Anchor 2 (view-specific): 10
     assert torch.allclose(api.squeeze(), torch.tensor([10.0, 0.0, 10.0]))
     assert torch.equal(pc.klt_api_accum, api)
-    print("[PASS] Single-pass API view traversal & no-age-bias accumulation verified.")
+
+    # 3. apply_klt_ddt must zero truncated features AND stale Adam moments
+    pc.apply_klt_ddt()
+    assert pc.klt_ddt_active and pc.klt_dim_mask is not None
+    assert torch.equal(pc._anchor_feat.data, pc.klt_dim_mask)
+    assert torch.equal(pc.optimizer.state[pc._anchor_feat]["exp_avg"], pc.klt_dim_mask)
+    assert torch.equal(pc.optimizer.state[pc._anchor_feat]["exp_avg_sq"], pc.klt_dim_mask)
+    print("[PASS] Single-pass API traversal, APS EMA, and DDT Adam-moment masking verified.")
 
 
 if __name__ == "__main__":

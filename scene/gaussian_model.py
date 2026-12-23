@@ -36,7 +36,6 @@ from utils.encodings_cuda import \
     encoder, decoder, \
     encoder_gaussian_chunk, decoder_gaussian_chunk, encoder_gaussian_mixed_chunk, decoder_gaussian_mixed_chunk
 from utils.gpcc_utils import compress_gpcc, decompress_gpcc, calculate_morton_order
-from klt_gs.cdzq import apply_smooth_3d_cdzq, rdoq_segment
 from klt_gs.pruning_and_ddt import (
     compute_api_prune_mask,
     compute_ddt_dimensions,
@@ -312,9 +311,6 @@ class GaussianModel(nn.Module):
         self.klt_aps_observed = torch.empty(0, dtype=torch.bool)
         self.klt_dim_mask = None
         self.klt_ddt_active = False
-        self.delta_3d_cache = None
-        self.enable_cdzq_train = False
-        self.klt_ddt_iter = 15000
 
         self.optimizer = None
         self.percent_dense = 0
@@ -455,8 +451,7 @@ class GaussianModel(nn.Module):
         }
 
     def restore(self, model_args, training_args=None):
-        """Restore training state, or just model weights for an encoder-only probe."""
-        self.delta_3d_cache = None
+        """Restore training checkpoint state (including KLT-GS DDT mask and buffers)."""
         self.decoded_version = False
         self.klt_dim_mask = None
         self.klt_ddt_active = False
@@ -988,17 +983,13 @@ class GaussianModel(nn.Module):
             self.klt_aps_observed = self.klt_aps_observed[valid_points_mask]
         if self.klt_dim_mask is not None and self.klt_dim_mask.shape[0] == mask.numel():
             self.klt_dim_mask = self.klt_dim_mask[valid_points_mask]
-        if self.delta_3d_cache is not None:
-            self.delta_3d_cache = self.delta_3d_cache[valid_points_mask]
 
     @torch.no_grad()
-    def accumulate_klt_stats(self, gpi, gps, offset_selection_mask, anchor_visible_mask, alpha=0.2):
+    def update_klt_aps(self, gps, offset_selection_mask, anchor_visible_mask, alpha=0.2):
         """Update per-anchor APS EMA from Gaussian-level GPS (KLT-GS Eq. 10, 11).
 
-        Note: Anchor-level API (Eq. 2-3) is NOT accumulated across training iterations
-        1..klt_prune_iter to avoid anchor-age bias, early coarse-scale debt, and
-        dead-mask ghost anchors. Instead, compute_klt_api_over_views performs a
-        single deterministic pass over all training views right before AAP pruning.
+        Note: Anchor-level API (Eq. 2-3) is computed separately via a single deterministic
+        pass over all training views in compute_klt_api_over_views right before AAP pruning.
         """
         if gps is None:
             return
@@ -1087,10 +1078,10 @@ class GaussianModel(nn.Module):
         return api_total
 
     @torch.no_grad()
-    def apply_klt_aap_pruning(self, eta=0.9):
+    def apply_klt_aap_pruning(self, eta=0.9, max_quantile=0.96):
         """Importance Accumulation-based Adaptive Anchor Pruning (KLT-GS Section 4.2.2, Eq. 4)."""
         n_before = self.get_anchor.shape[0]
-        prune_mask = compute_api_prune_mask(self.klt_api_accum, eta=eta)
+        prune_mask = compute_api_prune_mask(self.klt_api_accum, eta=eta, max_quantile=max_quantile)
         n_pruned = int(prune_mask.sum().item())
         if n_pruned > 0 and n_pruned < n_before:
             self.prune_anchor(prune_mask)
@@ -1108,6 +1099,13 @@ class GaussianModel(nn.Module):
         ).to(self._anchor_feat.device)
         self.klt_ddt_active = True
         self._anchor_feat.data.mul_(self.klt_dim_mask)
+        if self.optimizer is not None:
+            state = self.optimizer.state.get(self._anchor_feat, None)
+            if state is not None:
+                if "exp_avg" in state:
+                    state["exp_avg"].mul_(self.klt_dim_mask)
+                if "exp_avg_sq" in state:
+                    state["exp_avg_sq"].mul_(self.klt_dim_mask)
         dim_mean = float(dims.float().mean().item())
         dim_var = float(dims.float().var(unbiased=False).item())
         return dim_mean, dim_var
@@ -1117,44 +1115,6 @@ class GaussianModel(nn.Module):
         """Keep truncated trailing feature channels strictly zero after optimizer steps."""
         if self.klt_ddt_active and self.klt_dim_mask is not None:
             self._anchor_feat.data.mul_(self.klt_dim_mask)
-
-    @torch.no_grad()
-    def materialize_cdzq_features(self):
-        """Project Stage-2 anchor features onto their shrunk operating point before saving/coding."""
-        if not self.enable_cdzq_train or self.delta_3d_cache is None:
-            return False
-        n_anchors = self._anchor_feat.shape[0]
-        if n_anchors == 0:
-            self.delta_3d_cache = None
-            self.enable_cdzq_train = False
-            return False
-        dim_mask_all = self.klt_dim_mask if self.klt_ddt_active and self.klt_dim_mask is not None else None
-        shrunk_all = torch.empty_like(self._anchor_feat)
-        anchor_all = self.get_anchor
-        feat_all = self.get_anchor_feat
-        for start in range(0, n_anchors, MAX_batch_size):
-            end = min(start + MAX_batch_size, n_anchors)
-            ctx = self.get_grid_mlp(self.calc_interp_feat(anchor_all[start:end]))
-            mean, scale, prob, _, _, _, _, q_feat_adj, _, _ = torch.split(
-                ctx,
-                split_size_or_sections=[
-                    self.feat_dim, self.feat_dim, self.feat_dim,
-                    6, 6, 3 * self.n_offsets, 3 * self.n_offsets, 1, 1, 1,
-                ],
-                dim=-1,
-            )
-            q_feat = 1.0 * (1.0 + torch.tanh(q_feat_adj))
-            dm = dim_mask_all[start:end] if dim_mask_all is not None else None
-            shrunk_all[start:end] = apply_smooth_3d_cdzq(
-                feat_all[start:end], mean, scale, prob, q_feat,
-                self.delta_3d_cache[start:end], dm, self.get_deform_mlp,
-            )
-        if dim_mask_all is not None:
-            shrunk_all.mul_(dim_mask_all)
-        self._anchor_feat.data.copy_(shrunk_all)
-        self.delta_3d_cache = None
-        self.enable_cdzq_train = False
-        return True
 
 
     def anchor_growing(self, grads, threshold, offset_mask):
@@ -1245,7 +1205,6 @@ class GaussianModel(nn.Module):
                     self.klt_aps_observed = torch.cat([self.klt_aps_observed, torch.zeros([n_new, 1], dtype=torch.bool, device='cuda')], dim=0)
                 if self.klt_dim_mask is not None:
                     self.klt_dim_mask = torch.cat([self.klt_dim_mask, torch.ones([n_new, self.feat_dim], device='cuda', dtype=self.klt_dim_mask.dtype)], dim=0)
-                self.delta_3d_cache = None
 
                 torch.cuda.empty_cache()
 
@@ -1445,9 +1404,7 @@ class GaussianModel(nn.Module):
         return log_info
 
     @torch.no_grad()
-    def conduct_encoding(self, pre_path_name, delta_3d=None, rdoq_kmax=2, rdoq_eta_dist=0.5,
-                         *, return_features=False):
-        """Optionally return the exact symbols in decoder order for the Stage 1 check."""
+    def conduct_encoding(self, pre_path_name):
 
         t_total = 0
         t_anchor = 0
@@ -1487,17 +1444,6 @@ class GaussianModel(nn.Module):
         _grid_offsets = _grid_offsets[sorted_indices]
         _scaling = _scaling[sorted_indices]
         _mask = _mask[sorted_indices]
-
-        if delta_3d is not None:
-            if delta_3d.shape != self._anchor_feat.shape:
-                raise ValueError("delta_3d must use the original, unfiltered anchor order")
-            delta_sorted_all = delta_3d[mask_anchor][sorted_indices]
-            dim_mask_sorted_all = (self.klt_dim_mask[mask_anchor][sorted_indices]
-                                   if self.klt_ddt_active and self.klt_dim_mask is not None
-                                   else torch.ones_like(_feat))
-            feat_global_mean = self.get_anchor_feat.mean().detach()
-        if return_features:
-            encoded_features = torch.empty(_feat.shape, dtype=_feat.dtype, device="cpu")
 
         torch.save(self.x_bound_min, os.path.join(pre_path_name, 'x_bound_min.pkl'))
         torch.save(self.x_bound_max, os.path.join(pre_path_name, 'x_bound_max.pkl'))
@@ -1543,18 +1489,10 @@ class GaussianModel(nn.Module):
             Q_offsets = Q_offsets * (1 + torch.tanh(Q_offsets_adj))
 
             feat = _feat[N_start:N_end]
-            if delta_3d is None:
-                feat_rdoq = STE_multistep.apply(feat, Q_feat, self.get_anchor_feat.mean())
-                if self.klt_ddt_active and self.klt_dim_mask is not None:
-                    dim_mask_sorted = self.klt_dim_mask[mask_anchor][sorted_indices][N_start:N_end]
-                    feat_rdoq = feat_rdoq * dim_mask_sorted
-            else:
-                delta_s = delta_sorted_all[N_start:N_end]
-                dim_mask_s = dim_mask_sorted_all[N_start:N_end]
-                feat_raw = torch.clamp(feat, min=feat_global_mean - 15_000 * Q_feat,
-                                      max=feat_global_mean + 15_000 * Q_feat)
-                k0 = torch.round(feat_raw / Q_feat)
-                feat_rdoq = (k0 * Q_feat) * dim_mask_s
+            feat = STE_multistep.apply(feat, Q_feat, self.get_anchor_feat.mean())
+            if self.klt_ddt_active and self.klt_dim_mask is not None:
+                dim_mask_sorted = self.klt_dim_mask[mask_anchor][sorted_indices][N_start:N_end]
+                feat = feat * dim_mask_sorted
             torch.cuda.synchronize(); t0 = time.time()
 
             t_feature_0 = get_time()
@@ -1562,30 +1500,20 @@ class GaussianModel(nn.Module):
             scale = torch.clamp(scale, min=1e-9)
             bit_feat = 0
             for cc in range(5):
-                c0, c1 = cc * 10, (cc + 1) * 10
-                mean_adj, scale_adj, prob_adj = self.get_deform_mlp.forward(feat_rdoq, mean_scale, to_dec=cc)
-                probs = torch.stack([prob[:, c0:c1], prob_adj], dim=-1)
+                mean_adj, scale_adj, prob_adj = self.get_deform_mlp.forward(feat, mean_scale, to_dec=cc)
+                probs = torch.stack([prob[:, cc*10:cc*10+10], prob_adj], dim=-1)
                 probs = torch.softmax(probs, dim=-1)
 
-                q_cc = Q_feat[:, c0:c1]
-                if delta_3d is not None:
-                    q_cc_final = rdoq_segment(
-                        feat_raw[:, c0:c1], k0[:, c0:c1], q_cc, delta_s[:, c0:c1],
-                        dim_mask_s[:, c0:c1], mean[:, c0:c1], mean_adj, scale[:, c0:c1],
-                        scale_adj, probs, self.EG_mix_prob_2, feat_global_mean,
-                        kmax=rdoq_kmax, eta_dist=rdoq_eta_dist,
-                    )
-                    feat_rdoq[:, c0:c1] = q_cc_final
+                feat_tmp = feat[:, cc*10:cc*10+10].contiguous().view(-1)
+                Q_feat_tmp = Q_feat[:, cc*10:cc*10+10].contiguous().view(-1)
 
                 bit_feat += encoder_gaussian_mixed_chunk(
-                    feat_rdoq[:, c0:c1].contiguous().view(-1),
-                    [mean[:, c0:c1].contiguous().view(-1), mean_adj.contiguous().view(-1)],
-                    [scale[:, c0:c1].contiguous().view(-1), scale_adj.contiguous().view(-1)],
+                    feat_tmp,
+                    [mean[:, cc*10:cc*10+10].contiguous().view(-1), mean_adj.contiguous().view(-1)],
+                    [scale[:, cc*10:cc*10+10].contiguous().view(-1), scale_adj.contiguous().view(-1)],
                     [probs[..., 0].contiguous().view(-1), probs[..., 1].contiguous().view(-1)],
-                    q_cc.contiguous().view(-1),
+                    Q_feat_tmp,
                     file_name=feat_b_name.replace('.b', f'_{cc}.b'), chunk_size=50_0000)
-            if return_features:
-                encoded_features[N_start:N_end].copy_(feat_rdoq)
             t_feature += get_time() - t_feature_0
 
             torch.cuda.synchronize(); t_codec += time.time() - t0
@@ -1657,11 +1585,6 @@ class GaussianModel(nn.Module):
                    f"masks {round(t_mask, 4)}, " \
                    f"Total {round(t_total, 4)}"
         log_info = log_info + log_info_time
-        if return_features:
-            total_bits = (bit_anchor + bit_feat + bit_scaling + bit_offsets + bit_hash +
-                          bit_masks + self.get_mlp_size()[0] + 32 * 3 * 2)
-            return log_info, encoded_features, {"Total MB": total_bits / bit2MB_scale,
-                                                "feat MB": bit_feat / bit2MB_scale}
         return log_info
 
     @torch.no_grad()

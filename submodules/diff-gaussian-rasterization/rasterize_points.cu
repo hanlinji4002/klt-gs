@@ -173,7 +173,8 @@ RasterizeGaussiansKLTCUDA(
 		M = sh.size(1);
       }
 
-	  const float* l_map_ptr = (l_map.numel() == H * W) ? l_map.contiguous().data_ptr<float>() : nullptr;
+	  torch::Tensor l_map_contig = (l_map.numel() == H * W) ? l_map.contiguous() : torch::Tensor();
+	  const float* l_map_ptr = (l_map_contig.numel() == H * W) ? l_map_contig.data_ptr<float>() : nullptr;
 
 	  rendered = CudaRasterizer::Rasterizer::forward(
 	    geomFunc,
