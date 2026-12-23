@@ -36,6 +36,13 @@ from utils.encodings_cuda import \
     encoder, decoder, \
     encoder_gaussian_chunk, decoder_gaussian_chunk, encoder_gaussian_mixed_chunk, decoder_gaussian_mixed_chunk
 from utils.gpcc_utils import compress_gpcc, decompress_gpcc, calculate_morton_order
+from klt_gs.cdzq import apply_smooth_3d_cdzq, rdoq_segment
+from klt_gs.pruning_and_ddt import (
+    compute_api_prune_mask,
+    compute_ddt_dimensions,
+    build_ddt_binary_mask,
+    update_aps_ema,
+)
 
 bit2MB_scale = 8 * 1024 * 1024
 MAX_batch_size = 3000
@@ -299,6 +306,16 @@ class GaussianModel(nn.Module):
 
         self.anchor_demon = torch.empty(0)
 
+        # KLT-GS perceptual prior state buffers (API accumulation, APS EMA, DDT mask)
+        self.klt_api_accum = torch.empty(0)
+        self.klt_aps_ema = torch.empty(0)
+        self.klt_aps_observed = torch.empty(0, dtype=torch.bool)
+        self.klt_dim_mask = None
+        self.klt_ddt_active = False
+        self.delta_3d_cache = None
+        self.enable_cdzq_train = False
+        self.klt_ddt_iter = 15000
+
         self.optimizer = None
         self.percent_dense = 0
         self.spatial_lr_scale = 0
@@ -425,34 +442,66 @@ class GaussianModel(nn.Module):
             self.mlp_feature_bank.train()
 
     def capture(self):
-        return (
-            self._anchor,
-            self._offset,
-            self._mask,
-            self._scaling,
-            self._rotation,
-            self._opacity,
-            self.max_radii2D,
-            self.denom,
-            self.optimizer.state_dict(),
-            self.spatial_lr_scale,
-        )
+        # Include the actual feature, grid and MLP weights. Adam stores moments only.
+        stats = ("opacity_accum", "offset_gradient_accum", "offset_denom", "anchor_demon",
+                 "klt_api_accum", "klt_aps_ema", "klt_aps_observed")
+        return {
+            "model": self.state_dict(), "voxel_size": float(self.voxel_size),
+            "optimizer": self.optimizer.state_dict() if self.optimizer else None,
+            "spatial_lr_scale": float(self.spatial_lr_scale), "max_radii2D": self.max_radii2D,
+            "x_bound_min": self.x_bound_min, "x_bound_max": self.x_bound_max,
+            "klt_dim_mask": self.klt_dim_mask, "klt_ddt_active": self.klt_ddt_active,
+            "stats": {name: getattr(self, name) for name in stats if hasattr(self, name)},
+        }
 
-    def restore(self, model_args, training_args):
-        (self.active_sh_degree,
-        self._anchor,
-        self._offset,
-        self._mask,
-        self._scaling,
-        self._rotation,
-        self._opacity,
-        self.max_radii2D,
-        denom,
-        opt_dict,
-        self.spatial_lr_scale) = model_args
-        self.training_setup(training_args)
-        self.denom = denom
-        self.optimizer.load_state_dict(opt_dict)
+    def restore(self, model_args, training_args=None):
+        """Restore training state, or just model weights for an encoder-only probe."""
+        self.delta_3d_cache = None
+        self.decoded_version = False
+        self.klt_dim_mask = None
+        self.klt_ddt_active = False
+        if isinstance(model_args, dict):
+            state = model_args["model"]
+            device = self.x_bound_min.device
+            # Anchors are variable-length parameters, not initialized by __init__.
+            for key in ("_anchor", "_anchor_feat", "_offset", "_mask", "_scaling",
+                        "_rotation", "_opacity"):
+                setattr(self, key, nn.Parameter(state[key].to(device),
+                                                requires_grad=key not in ("_rotation", "_opacity")))
+            self.load_state_dict(state)
+            self.voxel_size = model_args.get("voxel_size", self.voxel_size)
+            self.spatial_lr_scale = model_args["spatial_lr_scale"]
+            self.max_radii2D = model_args["max_radii2D"].to(device)
+            self.x_bound_min = model_args["x_bound_min"].to(device)
+            self.x_bound_max = model_args["x_bound_max"].to(device)
+            opt_dict = model_args.get("optimizer")
+            extra = model_args
+        else:
+            # Legacy capture wrote 10 fields. Some versions prepended SH degree.
+            # Those tuples omitted features and networks, supplied by the paired PLY/MLPs.
+            fields = list(model_args)
+            if len(fields) == 11:
+                self.active_sh_degree = fields.pop(0)
+            (self._anchor, self._offset, self._mask, self._scaling, self._rotation,
+             self._opacity, self.max_radii2D, self.denom, opt_dict, self.spatial_lr_scale) = fields
+            if self._anchor_feat.shape != (self._anchor.shape[0], self.feat_dim):
+                raise ValueError("Legacy checkpoint needs the matching point_cloud.ply and checkpoint.pth")
+            self.update_anchor_bound()
+            extra = {}
+        if training_args is not None:
+            self.training_setup(training_args)
+            if opt_dict is not None:
+                self.optimizer.load_state_dict(opt_dict)
+            for name, value in extra.get("stats", {}).items():
+                setattr(self, name, value.to(self._anchor.device))
+        # training_setup resets these buffers, so install them last.
+        self.klt_dim_mask = extra.get("klt_dim_mask")
+        if self.klt_dim_mask is not None:
+            self.klt_dim_mask = self.klt_dim_mask.to(self._anchor_feat)
+            if self.klt_dim_mask.shape != self._anchor_feat.shape:
+                raise ValueError("Checkpoint DDT mask shape does not match anchor features")
+            self.klt_ddt_active = bool(extra.get("klt_ddt_active", True))
+            self.enforce_ddt_mask()
 
     @property
     def get_scaling(self):
@@ -509,6 +558,14 @@ class GaussianModel(nn.Module):
         anchor = torch.round(self._anchor / self.voxel_size) * self.voxel_size
         anchor = anchor.detach() + (self._anchor - self._anchor.detach())
         return anchor
+
+    @property
+    def get_anchor_feat(self):
+        if self.decoded_version:
+            return self._anchor_feat
+        if self.klt_ddt_active and self.klt_dim_mask is not None:
+            return self._anchor_feat * self.klt_dim_mask
+        return self._anchor_feat
 
     @torch.no_grad()
     def update_anchor_bound(self):
@@ -599,6 +656,14 @@ class GaussianModel(nn.Module):
         self.offset_gradient_accum = torch.zeros((self.get_anchor.shape[0]*self.n_offsets, 1), device="cuda")
         self.offset_denom = torch.zeros((self.get_anchor.shape[0]*self.n_offsets, 1), device="cuda")
         self.anchor_demon = torch.zeros((self.get_anchor.shape[0], 1), device="cuda")
+
+        # Initialize KLT-GS per-anchor perceptual buffers
+        n_anchors = self.get_anchor.shape[0]
+        self.klt_api_accum = torch.zeros((n_anchors, 1), dtype=torch.float32, device="cuda")
+        self.klt_aps_ema = torch.zeros((n_anchors, 1), dtype=torch.float32, device="cuda")
+        self.klt_aps_observed = torch.zeros((n_anchors, 1), dtype=torch.bool, device="cuda")
+        self.klt_dim_mask = None
+        self.klt_ddt_active = False
 
         if self.use_feat_bank:
             l = [
@@ -916,6 +981,181 @@ class GaussianModel(nn.Module):
         self._scaling = optimizable_tensors["scaling"]
         self._rotation = optimizable_tensors["rotation"]
 
+        # Keep KLT-GS per-anchor buffers synchronized with anchor pruning
+        if self.klt_api_accum.numel() == mask.numel():
+            self.klt_api_accum = self.klt_api_accum[valid_points_mask]
+            self.klt_aps_ema = self.klt_aps_ema[valid_points_mask]
+            self.klt_aps_observed = self.klt_aps_observed[valid_points_mask]
+        if self.klt_dim_mask is not None and self.klt_dim_mask.shape[0] == mask.numel():
+            self.klt_dim_mask = self.klt_dim_mask[valid_points_mask]
+        if self.delta_3d_cache is not None:
+            self.delta_3d_cache = self.delta_3d_cache[valid_points_mask]
+
+    @torch.no_grad()
+    def accumulate_klt_stats(self, gpi, gps, offset_selection_mask, anchor_visible_mask, alpha=0.2):
+        """Update per-anchor APS EMA from Gaussian-level GPS (KLT-GS Eq. 10, 11).
+
+        Note: Anchor-level API (Eq. 2-3) is NOT accumulated across training iterations
+        1..klt_prune_iter to avoid anchor-age bias, early coarse-scale debt, and
+        dead-mask ghost anchors. Instead, compute_klt_api_over_views performs a
+        single deterministic pass over all training views right before AAP pruning.
+        """
+        if gps is None:
+            return
+        n_vis = int(anchor_visible_mask.sum().item())
+        if n_vis == 0:
+            return
+
+        # Scatter per-active-Gaussian GPS back into [N_vis, n_offsets]
+        full_gps = torch.zeros(n_vis * self.n_offsets, dtype=torch.float32, device=gps.device)
+        full_gps[offset_selection_mask] = gps.detach().float()
+        full_gps = full_gps.view(n_vis, self.n_offsets)
+
+        # Eq. (10): Avg_GPS over valid Gaussians (GPS_k > 0) only
+        valid_g = (full_gps > 0.0)
+        n_valid = valid_g.sum(dim=1, keepdim=True)
+        has_valid = (n_valid > 0)
+        avg_gps = torch.where(
+            has_valid,
+            full_gps.sum(dim=1, keepdim=True) / n_valid.clamp(min=1).float(),
+            torch.zeros((n_vis, 1), dtype=torch.float32, device=gps.device),
+        )
+
+        # Eq. (11): EMA update of APS for observed visible anchors
+        aps_vis, obs_vis = update_aps_ema(
+            self.klt_aps_ema[anchor_visible_mask],
+            self.klt_aps_observed[anchor_visible_mask],
+            avg_gps,
+            has_valid,
+            alpha=alpha,
+        )
+        self.klt_aps_ema[anchor_visible_mask] = aps_vis
+        self.klt_aps_observed[anchor_visible_mask] = obs_vis
+
+    @torch.no_grad()
+    def compute_klt_api_over_views(self, train_cameras, render_fn, prefilter_fn, pipe, background, klt_lmaps, klt_beta=0.1):
+        """Compute converged Anchor Perceptual Importance (API^final, KLT-GS Eq. 2-3)
+        via a single deterministic pass over all training views V.
+
+        Keeps train() mode with step=0 so render_fn invokes the KLT rasterizer path
+        and applies binary_grid_masks (giving dead masked anchors API=0) without
+        injecting quantization noise or stochastic entropy sampling.
+        """
+        n_anchors = self.get_anchor.shape[0]
+        device = self._anchor.device
+        api_total = torch.zeros((n_anchors, 1), dtype=torch.float32, device=device)
+        if n_anchors == 0:
+            self.klt_api_accum = api_total
+            return api_total
+
+        was_training = self.mlp_color.training
+        self.train()
+        try:
+            for cam in train_cameras:
+                lmap = klt_lmaps.get(cam.image_name)
+                if lmap is None:
+                    continue
+                cur_lmap = lmap.to(device, non_blocking=True)
+                voxel_visible_mask = prefilter_fn(cam, self, pipe, background)
+                n_vis = int(voxel_visible_mask.sum().item())
+                if n_vis == 0:
+                    continue
+                render_pkg = render_fn(
+                    cam,
+                    self,
+                    pipe,
+                    background,
+                    visible_mask=voxel_visible_mask,
+                    retain_grad=False,
+                    step=0,
+                    l_map=cur_lmap,
+                    klt_beta=klt_beta,
+                )
+                gpi = render_pkg.get("gpi")
+                selection_mask = render_pkg.get("selection_mask")
+                if gpi is None or selection_mask is None:
+                    continue
+                full_gpi = torch.zeros(n_vis * self.n_offsets, dtype=torch.float32, device=gpi.device)
+                full_gpi[selection_mask] = gpi.detach().float()
+                api_t = full_gpi.view(n_vis, self.n_offsets).sum(dim=1, keepdim=True)
+                api_total[voxel_visible_mask] += api_t
+        finally:
+            if not was_training:
+                self.eval()
+
+        self.klt_api_accum = api_total
+        return api_total
+
+    @torch.no_grad()
+    def apply_klt_aap_pruning(self, eta=0.9):
+        """Importance Accumulation-based Adaptive Anchor Pruning (KLT-GS Section 4.2.2, Eq. 4)."""
+        n_before = self.get_anchor.shape[0]
+        prune_mask = compute_api_prune_mask(self.klt_api_accum, eta=eta)
+        n_pruned = int(prune_mask.sum().item())
+        if n_pruned > 0 and n_pruned < n_before:
+            self.prune_anchor(prune_mask)
+            self.max_radii2D = torch.zeros((self.get_anchor.shape[0]), device=self._anchor.device)
+        n_after = self.get_anchor.shape[0]
+        prune_ratio = 100.0 * (n_before - n_after) / max(n_before, 1)
+        return n_before, n_after, prune_ratio
+
+    @torch.no_grad()
+    def apply_klt_ddt(self):
+        """APS-guided Dynamic Dimension Truncation via binary masking (KLT-GS Section 4.3.3, Eq. 8)."""
+        dims = compute_ddt_dimensions(self.klt_aps_ema, max_dim=self.feat_dim, min_dim=1)
+        self.klt_dim_mask = build_ddt_binary_mask(
+            dims, feat_dim=self.feat_dim, dtype=self._anchor_feat.dtype
+        ).to(self._anchor_feat.device)
+        self.klt_ddt_active = True
+        self._anchor_feat.data.mul_(self.klt_dim_mask)
+        dim_mean = float(dims.float().mean().item())
+        dim_var = float(dims.float().var(unbiased=False).item())
+        return dim_mean, dim_var
+
+    @torch.no_grad()
+    def enforce_ddt_mask(self):
+        """Keep truncated trailing feature channels strictly zero after optimizer steps."""
+        if self.klt_ddt_active and self.klt_dim_mask is not None:
+            self._anchor_feat.data.mul_(self.klt_dim_mask)
+
+    @torch.no_grad()
+    def materialize_cdzq_features(self):
+        """Project Stage-2 anchor features onto their shrunk operating point before saving/coding."""
+        if not self.enable_cdzq_train or self.delta_3d_cache is None:
+            return False
+        n_anchors = self._anchor_feat.shape[0]
+        if n_anchors == 0:
+            self.delta_3d_cache = None
+            self.enable_cdzq_train = False
+            return False
+        dim_mask_all = self.klt_dim_mask if self.klt_ddt_active and self.klt_dim_mask is not None else None
+        shrunk_all = torch.empty_like(self._anchor_feat)
+        anchor_all = self.get_anchor
+        feat_all = self.get_anchor_feat
+        for start in range(0, n_anchors, MAX_batch_size):
+            end = min(start + MAX_batch_size, n_anchors)
+            ctx = self.get_grid_mlp(self.calc_interp_feat(anchor_all[start:end]))
+            mean, scale, prob, _, _, _, _, q_feat_adj, _, _ = torch.split(
+                ctx,
+                split_size_or_sections=[
+                    self.feat_dim, self.feat_dim, self.feat_dim,
+                    6, 6, 3 * self.n_offsets, 3 * self.n_offsets, 1, 1, 1,
+                ],
+                dim=-1,
+            )
+            q_feat = 1.0 * (1.0 + torch.tanh(q_feat_adj))
+            dm = dim_mask_all[start:end] if dim_mask_all is not None else None
+            shrunk_all[start:end] = apply_smooth_3d_cdzq(
+                feat_all[start:end], mean, scale, prob, q_feat,
+                self.delta_3d_cache[start:end], dm, self.get_deform_mlp,
+            )
+        if dim_mask_all is not None:
+            shrunk_all.mul_(dim_mask_all)
+        self._anchor_feat.data.copy_(shrunk_all)
+        self.delta_3d_cache = None
+        self.enable_cdzq_train = False
+        return True
+
 
     def anchor_growing(self, grads, threshold, offset_mask):
         init_length = self.get_anchor.shape[0]*self.n_offsets
@@ -996,6 +1236,16 @@ class GaussianModel(nn.Module):
                 temp_opacity_accum = torch.cat([self.opacity_accum, torch.zeros([new_opacities.shape[0], 1], device='cuda').float()], dim=0)
                 del self.opacity_accum
                 self.opacity_accum = temp_opacity_accum
+
+                # Keep KLT-GS per-anchor buffers synchronized with anchor growing
+                n_new = new_opacities.shape[0]
+                if self.klt_api_accum.numel() > 0:
+                    self.klt_api_accum = torch.cat([self.klt_api_accum, torch.zeros([n_new, 1], device='cuda').float()], dim=0)
+                    self.klt_aps_ema = torch.cat([self.klt_aps_ema, torch.zeros([n_new, 1], device='cuda').float()], dim=0)
+                    self.klt_aps_observed = torch.cat([self.klt_aps_observed, torch.zeros([n_new, 1], dtype=torch.bool, device='cuda')], dim=0)
+                if self.klt_dim_mask is not None:
+                    self.klt_dim_mask = torch.cat([self.klt_dim_mask, torch.ones([n_new, self.feat_dim], device='cuda', dtype=self.klt_dim_mask.dtype)], dim=0)
+                self.delta_3d_cache = None
 
                 torch.cuda.empty_cache()
 
@@ -1089,7 +1339,7 @@ class GaussianModel(nn.Module):
 
 
     def load_mlp_checkpoints(self,path):
-        checkpoint = torch.load(path)
+        checkpoint = path if isinstance(path, dict) else torch.load(path)
         self.mlp_opacity.load_state_dict(checkpoint['opacity_mlp'])
         self.mlp_cov.load_state_dict(checkpoint['cov_mlp'])
         self.mlp_color.load_state_dict(checkpoint['color_mlp'])
@@ -1136,7 +1386,7 @@ class GaussianModel(nn.Module):
         mask_anchor = self.get_mask_anchor.to(torch.bool)[:, 0]  # N
 
         _anchor = self.get_anchor[mask_anchor]
-        _feat = self._anchor_feat[mask_anchor]
+        _feat = self.get_anchor_feat[mask_anchor]
         _grid_offsets = self._offset[mask_anchor]
         _scaling = self.get_scaling[mask_anchor]
         _mask = self.get_mask[mask_anchor]
@@ -1149,6 +1399,8 @@ class GaussianModel(nn.Module):
         Q_scaling = Q_scaling * (1 + torch.tanh(Q_scaling_adj))
         Q_offsets = Q_offsets * (1 + torch.tanh(Q_offsets_adj))
         _feat = (STE_multistep.apply(_feat, Q_feat)).detach()
+        if self.klt_ddt_active and self.klt_dim_mask is not None:
+            _feat = _feat * self.klt_dim_mask[mask_anchor]
         mean_adj, scale_adj, prob_adj = self.get_deform_mlp.forward(_feat, torch.cat([mean, scale, prob], dim=-1))
         probs = torch.stack([prob, prob_adj], dim=-1)
         probs = torch.softmax(probs, dim=-1)
@@ -1193,7 +1445,9 @@ class GaussianModel(nn.Module):
         return log_info
 
     @torch.no_grad()
-    def conduct_encoding(self, pre_path_name):
+    def conduct_encoding(self, pre_path_name, delta_3d=None, rdoq_kmax=2, rdoq_eta_dist=0.5,
+                         *, return_features=False):
+        """Optionally return the exact symbols in decoder order for the Stage 1 check."""
 
         t_total = 0
         t_anchor = 0
@@ -1211,7 +1465,7 @@ class GaussianModel(nn.Module):
         mask_anchor = self.get_mask_anchor.to(torch.bool)[:, 0]  # N
 
         _anchor = self.get_anchor[mask_anchor]
-        _feat = self._anchor_feat[mask_anchor]  # N, 50
+        _feat = self.get_anchor_feat[mask_anchor]  # N, 50
         _grid_offsets = self._offset[mask_anchor]  # N, 10, 3
         _scaling = self.get_scaling[mask_anchor]  # N, 6
         _mask = self.get_mask[mask_anchor]  # N, 10, 1
@@ -1233,6 +1487,17 @@ class GaussianModel(nn.Module):
         _grid_offsets = _grid_offsets[sorted_indices]
         _scaling = _scaling[sorted_indices]
         _mask = _mask[sorted_indices]
+
+        if delta_3d is not None:
+            if delta_3d.shape != self._anchor_feat.shape:
+                raise ValueError("delta_3d must use the original, unfiltered anchor order")
+            delta_sorted_all = delta_3d[mask_anchor][sorted_indices]
+            dim_mask_sorted_all = (self.klt_dim_mask[mask_anchor][sorted_indices]
+                                   if self.klt_ddt_active and self.klt_dim_mask is not None
+                                   else torch.ones_like(_feat))
+            feat_global_mean = self.get_anchor_feat.mean().detach()
+        if return_features:
+            encoded_features = torch.empty(_feat.shape, dtype=_feat.dtype, device="cpu")
 
         torch.save(self.x_bound_min, os.path.join(pre_path_name, 'x_bound_min.pkl'))
         torch.save(self.x_bound_max, os.path.join(pre_path_name, 'x_bound_max.pkl'))
@@ -1278,7 +1543,18 @@ class GaussianModel(nn.Module):
             Q_offsets = Q_offsets * (1 + torch.tanh(Q_offsets_adj))
 
             feat = _feat[N_start:N_end]
-            feat = STE_multistep.apply(feat, Q_feat, self._anchor_feat.mean())
+            if delta_3d is None:
+                feat_rdoq = STE_multistep.apply(feat, Q_feat, self.get_anchor_feat.mean())
+                if self.klt_ddt_active and self.klt_dim_mask is not None:
+                    dim_mask_sorted = self.klt_dim_mask[mask_anchor][sorted_indices][N_start:N_end]
+                    feat_rdoq = feat_rdoq * dim_mask_sorted
+            else:
+                delta_s = delta_sorted_all[N_start:N_end]
+                dim_mask_s = dim_mask_sorted_all[N_start:N_end]
+                feat_raw = torch.clamp(feat, min=feat_global_mean - 15_000 * Q_feat,
+                                      max=feat_global_mean + 15_000 * Q_feat)
+                k0 = torch.round(feat_raw / Q_feat)
+                feat_rdoq = (k0 * Q_feat) * dim_mask_s
             torch.cuda.synchronize(); t0 = time.time()
 
             t_feature_0 = get_time()
@@ -1286,20 +1562,30 @@ class GaussianModel(nn.Module):
             scale = torch.clamp(scale, min=1e-9)
             bit_feat = 0
             for cc in range(5):
-                mean_adj, scale_adj, prob_adj = self.get_deform_mlp.forward(feat, mean_scale, to_dec=cc)
-                probs = torch.stack([prob[:, cc*10:cc*10+10], prob_adj], dim=-1)
+                c0, c1 = cc * 10, (cc + 1) * 10
+                mean_adj, scale_adj, prob_adj = self.get_deform_mlp.forward(feat_rdoq, mean_scale, to_dec=cc)
+                probs = torch.stack([prob[:, c0:c1], prob_adj], dim=-1)
                 probs = torch.softmax(probs, dim=-1)
 
-                feat_tmp = feat[:, cc*10:cc*10+10].contiguous().view(-1)
-                Q_feat_tmp = Q_feat[:, cc*10:cc*10+10].contiguous().view(-1)
+                q_cc = Q_feat[:, c0:c1]
+                if delta_3d is not None:
+                    q_cc_final = rdoq_segment(
+                        feat_raw[:, c0:c1], k0[:, c0:c1], q_cc, delta_s[:, c0:c1],
+                        dim_mask_s[:, c0:c1], mean[:, c0:c1], mean_adj, scale[:, c0:c1],
+                        scale_adj, probs, self.EG_mix_prob_2, feat_global_mean,
+                        kmax=rdoq_kmax, eta_dist=rdoq_eta_dist,
+                    )
+                    feat_rdoq[:, c0:c1] = q_cc_final
 
                 bit_feat += encoder_gaussian_mixed_chunk(
-                    feat_tmp,
-                    [mean[:, cc*10:cc*10+10].contiguous().view(-1), mean_adj.contiguous().view(-1)],
-                    [scale[:, cc*10:cc*10+10].contiguous().view(-1), scale_adj.contiguous().view(-1)],
+                    feat_rdoq[:, c0:c1].contiguous().view(-1),
+                    [mean[:, c0:c1].contiguous().view(-1), mean_adj.contiguous().view(-1)],
+                    [scale[:, c0:c1].contiguous().view(-1), scale_adj.contiguous().view(-1)],
                     [probs[..., 0].contiguous().view(-1), probs[..., 1].contiguous().view(-1)],
-                    Q_feat_tmp,
+                    q_cc.contiguous().view(-1),
                     file_name=feat_b_name.replace('.b', f'_{cc}.b'), chunk_size=50_0000)
+            if return_features:
+                encoded_features[N_start:N_end].copy_(feat_rdoq)
             t_feature += get_time() - t_feature_0
 
             torch.cuda.synchronize(); t_codec += time.time() - t0
@@ -1371,6 +1657,11 @@ class GaussianModel(nn.Module):
                    f"masks {round(t_mask, 4)}, " \
                    f"Total {round(t_total, 4)}"
         log_info = log_info + log_info_time
+        if return_features:
+            total_bits = (bit_anchor + bit_feat + bit_scaling + bit_offsets + bit_hash +
+                          bit_masks + self.get_mlp_size()[0] + 32 * 3 * 2)
+            return log_info, encoded_features, {"Total MB": total_bits / bit2MB_scale,
+                                                "feat MB": bit_feat / bit2MB_scale}
         return log_info
 
     @torch.no_grad()

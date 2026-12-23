@@ -67,7 +67,8 @@ class STE_multistep(torch.autograd.Function):
         return Q_q
     @staticmethod
     def backward(ctx, grad_output):
-        return grad_output, None
+        # The global mean is optional. Both call forms pass gradients only to input.
+        return (grad_output, None, None)[:len(ctx.needs_input_grad)]
 
 
 class Quantize_anchor(torch.autograd.Function):

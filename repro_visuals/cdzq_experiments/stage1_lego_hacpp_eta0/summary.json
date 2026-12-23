@@ -1,0 +1,58 @@
+{
+  "model": "/root/autodl-tmp/KLT-GS/outputs_lego/01_hacpp_baseline",
+  "seed": 0,
+  "input_quantized": true,
+  "k_probe": 4,
+  "kmax": 2,
+  "eta_dist": 0.0,
+  "results": [
+    {
+      "gamma": 0.0,
+      "max_feature_error": 0.0,
+      "Total MB": 1.434579849243164,
+      "feat MB": 0.5876646041870117,
+      "PSNR": 35.47596908569336,
+      "SSIM": 0.9808132195472717,
+      "LPIPS": 0.01908020121511072,
+      "max_render_error": 0.0,
+      "delta Total MB": 0.0,
+      "delta feat MB": 0.0
+    },
+    {
+      "gamma": 1.0,
+      "max_feature_error": 0.0,
+      "Total MB": 1.4340229034423828,
+      "feat MB": 0.5871076583862305,
+      "PSNR": 35.24666351318359,
+      "SSIM": 0.9796708709001541,
+      "LPIPS": 0.020429187030531468,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.00055694580078125,
+      "delta feat MB": -0.00055694580078125
+    },
+    {
+      "gamma": 1.5,
+      "max_feature_error": 0.0,
+      "Total MB": 1.4166717529296875,
+      "feat MB": 0.5697565078735352,
+      "PSNR": 34.682868013381956,
+      "SSIM": 0.9776529356837272,
+      "LPIPS": 0.022358830282464624,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.017908096313476562,
+      "delta feat MB": -0.017908096313476562
+    },
+    {
+      "gamma": 2.0,
+      "max_feature_error": 0.0,
+      "Total MB": 1.3918828964233398,
+      "feat MB": 0.5449676513671875,
+      "PSNR": 33.84077737808228,
+      "SSIM": 0.9743696442246438,
+      "LPIPS": 0.025678832232952118,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.04269695281982422,
+      "delta feat MB": -0.04269695281982422
+    }
+  ]
+}

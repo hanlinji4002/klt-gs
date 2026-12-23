@@ -36,6 +36,8 @@ from utils.image_utils import psnr
 from argparse import ArgumentParser, Namespace
 from arguments import ModelParams, PipelineParams, OptimizationParams
 from utils.encodings import get_binary_vxl_size
+from klt_gs.klt_cpc import compute_patchwise_klt_lmap
+from klt_gs.cdzq import compute_jnd_deadzone_radius, leaky_jnd_l1, prepare_jnd_maps
 
 # torch.set_num_threads(32)
 lpips_fn = lpips.LPIPS(net='vgg').to('cuda')
@@ -100,8 +102,61 @@ def training(args_param, dataset, opt, pipe, dataset_name, testing_iterations, s
 
     gaussians.training_setup(opt)
     if checkpoint:
-        (model_params, first_iter) = torch.load(checkpoint)
+        (model_params, first_iter) = torch.load(checkpoint, weights_only=False)
+        if not isinstance(model_params, dict):
+            # Legacy tuples contain optimizer state but no feature or network weights.
+            paired = Path(checkpoint).parent / "point_cloud" / f"iteration_{first_iter}"
+            gaussians.load_ply_sparse_gaussian(str(paired / "point_cloud.ply"))
+            gaussians.load_mlp_checkpoints(str(paired / "checkpoint.pth"))
         gaussians.restore(model_params, opt)
+        del model_params
+
+    # KLT-GS configuration & L-map preparation
+    enable_aap = bool(getattr(args_param, "enable_aap", False) or getattr(args_param, "use_klt_gs", False))
+    enable_ddt = bool(getattr(args_param, "enable_ddt", False) or getattr(args_param, "use_klt_gs", False))
+    klt_active = enable_aap or enable_ddt
+    klt_prune_iter = int(getattr(args_param, "klt_prune_iter", opt.update_until))
+    klt_ddt_iter = int(getattr(args_param, "klt_ddt_iter", opt.update_until))
+    gaussians.klt_ddt_iter = klt_ddt_iter
+    gaussians.enable_cdzq_train = getattr(args_param, "enable_cdzq_train", False)
+    enable_rdoq = gaussians.enable_cdzq_train or getattr(args_param, "enable_cdzq_rdoq", False)
+    leaky_jnd = getattr(args_param, "enable_2d_leaky_jnd", False)
+    tm_dict = None
+    if enable_rdoq:
+        # The codec replaces parameters in-place. Only run it at the final step.
+        testing_iterations = sorted({i for i in testing_iterations if i < opt.iterations} | {opt.iterations})
+    klt_lmaps = {}
+    if klt_active:
+        lmap_dir = getattr(args_param, "klt_lmap_dir", "")
+        train_cams = scene.getTrainCameras()
+        lmap_means = []
+        logger.info(
+            f"[KLT-GS] Enabled (AAP={enable_aap}, DDT={enable_ddt}, "
+            f"beta={args_param.klt_beta}, eta={args_param.klt_eta}, alpha={args_param.klt_alpha}, "
+            f"prune_iter={klt_prune_iter}, ddt_iter={klt_ddt_iter})"
+        )
+        for cam in train_cams:
+            stem = os.path.splitext(os.path.basename(cam.image_name))[0]
+            cached_npy = os.path.join(lmap_dir, f"{stem}.npy") if lmap_dir else ""
+            if cached_npy and os.path.exists(cached_npy):
+                lmap_np = np.load(cached_npy).astype(np.float32)
+            else:
+                rgb_np = (cam.original_image.detach().cpu().permute(1, 2, 0).numpy() * 255.0).clip(0, 255)
+                lmap_np = compute_patchwise_klt_lmap(rgb_np, patch_size=8)
+                if lmap_dir:
+                    os.makedirs(lmap_dir, exist_ok=True)
+                    np.save(cached_npy, lmap_np)
+            # Ensure spatial shape strictly matches camera resolution
+            if lmap_np.shape != (cam.image_height, cam.image_width):
+                lmap_t = torch.from_numpy(lmap_np)[None, None]
+                lmap_t = torch.nn.functional.interpolate(
+                    lmap_t, size=(cam.image_height, cam.image_width), mode="nearest"
+                )[0, 0]
+            else:
+                lmap_t = torch.from_numpy(lmap_np)
+            klt_lmaps[cam.image_name] = lmap_t.contiguous()
+            lmap_means.append(float(lmap_np.mean()))
+        logger.info(f"[KLT-GS] Loaded/computed {len(klt_lmaps)} L-maps | Scene average CPC L = {np.mean(lmap_means):.2f}")
 
     iter_start = torch.cuda.Event(enable_timing = True)
     iter_end = torch.cuda.Event(enable_timing = True)
@@ -137,6 +192,25 @@ def training(args_param, dataset, opt, pipe, dataset_name, testing_iterations, s
         bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
         background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
 
+        after_ddt = iteration > klt_ddt_iter
+        final_test_iter = testing_iterations[-1] if testing_iterations else opt.iterations
+        need_maps = (after_ddt and (gaussians.enable_cdzq_train or leaky_jnd)) or (
+            enable_rdoq and iteration == final_test_iter
+        )
+        if need_maps and tm_dict is None:
+            tm_dict = prepare_jnd_maps(scene.getTrainCameras(), args_param.cdzq_tm_dir)
+            logger.info(f"[CDZQ] Prepared {len(tm_dict)} KLT-JND maps")
+        if gaussians.enable_cdzq_train and after_ddt and (
+            gaussians.delta_3d_cache is None
+            or (iteration - klt_ddt_iter) % args_param.cdzq_update_interval == 0
+        ):
+            logger.info(f"[CDZQ][ITER {iteration}] Refreshing training radii")
+            gaussians.delta_3d_cache = compute_jnd_deadzone_radius(
+                gaussians, scene.getTrainCameras(), pipe, background, tm_dict,
+                gamma=args_param.cdzq_gamma, K_probe=args_param.cdzq_k_probe,
+                K_max=args_param.cdzq_kmax_train,
+            )
+
         # Pick a random Camera
         if not viewpoint_stack:
             viewpoint_stack = scene.getTrainCameras().copy()
@@ -148,7 +222,14 @@ def training(args_param, dataset, opt, pipe, dataset_name, testing_iterations, s
 
         voxel_visible_mask = prefilter_voxel(viewpoint_cam, gaussians, pipe, background)
         retain_grad = (iteration < opt.update_until and iteration >= 0)
-        render_pkg = render(viewpoint_cam, gaussians, pipe, background, visible_mask=voxel_visible_mask, retain_grad=retain_grad, step=iteration)
+        cur_lmap = None
+        if enable_ddt and iteration <= klt_ddt_iter and viewpoint_cam.image_name in klt_lmaps:
+            cur_lmap = klt_lmaps[viewpoint_cam.image_name].to("cuda", non_blocking=True)
+        render_pkg = render(
+            viewpoint_cam, gaussians, pipe, background,
+            visible_mask=voxel_visible_mask, retain_grad=retain_grad, step=iteration,
+            l_map=cur_lmap, klt_beta=getattr(args_param, "klt_beta", 0.1),
+        )
         image, viewspace_point_tensor, visibility_filter, offset_selection_mask, radii, scaling, opacity = render_pkg["render"], render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["selection_mask"], render_pkg["radii"], render_pkg["scaling"], render_pkg["neural_opacity"]
 
         bit_per_param = render_pkg["bit_per_param"]
@@ -174,7 +255,11 @@ def training(args_param, dataset, opt, pipe, dataset_name, testing_iterations, s
             logger.info("\n-----[ITER {}] bits info: 1_rate_mask={}, mask_numel={}, mask_size_MB={}-----".format(iteration, mask_1_rate, mask_numel, mask_size_MB))
 
         gt_image = viewpoint_cam.original_image.cuda()
-        Ll1 = l1_loss(image, gt_image)
+        if leaky_jnd and after_ddt:
+            tm = tm_dict[viewpoint_cam.image_name].to(image.device, non_blocking=True)
+            Ll1 = leaky_jnd_l1(image, gt_image, args_param.cdzq_gamma * tm, args_param.leaky_alpha_in)
+        else:
+            Ll1 = l1_loss(image, gt_image)
 
         ssim_loss = (1.0 - ssim(image, gt_image))
         scaling_reg = scaling.prod(dim=1).mean()
@@ -201,13 +286,40 @@ def training(args_param, dataset, opt, pipe, dataset_name, testing_iterations, s
 
             # Log and save
             torch.cuda.synchronize(); t_start_log = time.time()
-            training_report(tb_writer, dataset_name, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, (pipe, background), wandb, logger, args_param.model_path)
+            is_final_test = bool(testing_iterations and iteration == testing_iterations[-1])
+            if is_final_test and gaussians.enable_cdzq_train and gaussians.delta_3d_cache is not None:
+                if gaussians.materialize_cdzq_features():
+                    logger.info(
+                        f"[CDZQ][ITER {iteration}] Materialized Stage-2 shrunk features prior to checkpoint/encoding"
+                    )
+            # Save trainable parameters and DDT mask before the final in-place decode.
+            save_before_decode = bool(
+                run_codec and is_final_test and (
+                    iteration in checkpoint_iterations
+                    or not getattr(args_param, "no_pre_codec_checkpoint", False)
+                )
+            )
+            if save_before_decode:
+                logger.info(f"[ITER {iteration}] Saving pre-codec checkpoint")
+                torch.save((gaussians.capture(), iteration), scene.model_path + f"/chkpnt{iteration}.pth")
+            training_report(tb_writer, dataset_name, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, (pipe, background), wandb, logger, args_param.model_path,
+                            cdzq_args=args_param if enable_rdoq else None, tm_dict=tm_dict)
             if (iteration in saving_iterations):
                 logger.info("\n[ITER {}] Saving Gaussians".format(iteration))
                 scene.save(iteration)
             torch.cuda.synchronize(); t_end_log = time.time()
             t_log = t_end_log - t_start_log
             log_time_sub += t_log
+
+            # KLT-GS: update per-anchor APS EMA (Eq. 10-11) for DDT
+            if enable_ddt and cur_lmap is not None:
+                gaussians.accumulate_klt_stats(
+                    render_pkg.get("gpi"),
+                    render_pkg.get("gps"),
+                    offset_selection_mask,
+                    voxel_visible_mask,
+                    alpha=args_param.klt_alpha,
+                )
 
             # densification
             if iteration < opt.update_until and iteration > opt.start_stat:
@@ -223,10 +335,42 @@ def training(args_param, dataset, opt, pipe, dataset_name, testing_iterations, s
                 del gaussians.offset_denom
                 torch.cuda.empty_cache()
 
+            # KLT-GS: compute converged single-pass API over all training views (Eq. 2-3)
+            # and trigger AAP adaptive anchor pruning (Eq. 4) after densification stabilizes
+            if enable_aap and iteration == klt_prune_iter:
+                t_api_0 = time.time()
+                api_scores = gaussians.compute_klt_api_over_views(
+                    scene.getTrainCameras(),
+                    render,
+                    prefilter_voxel,
+                    pipe,
+                    background,
+                    klt_lmaps,
+                    klt_beta=args_param.klt_beta,
+                )
+                n_zero_api = int((api_scores <= 0).sum().item())
+                n_before, n_after, prune_ratio = gaussians.apply_klt_aap_pruning(eta=args_param.klt_eta)
+                t_api_s = time.time() - t_api_0
+                logger.info(
+                    f"\n[KLT-GS][ITER {iteration}] AAP Pruning: {n_before} -> {n_after} anchors "
+                    f"(Prune_Ratio = {prune_ratio:.2f}%, zero_API = {n_zero_api}, "
+                    f"eta = {args_param.klt_eta}, scan_time = {t_api_s:.2f}s)"
+                )
+                torch.cuda.empty_cache()
+
+            # KLT-GS: trigger APS-guided Dynamic Dimension Truncation (Eq. 8 & Section 4.3.3)
+            if enable_ddt and iteration == klt_ddt_iter:
+                dim_mean, dim_var = gaussians.apply_klt_ddt()
+                logger.info(
+                    f"\n[KLT-GS][ITER {iteration}] DDT Activated: "
+                    f"Dim_mean = {dim_mean:.2f}, Dim_Var = {dim_var:.2f} (max_dim = {gaussians.feat_dim})"
+                )
+
             if iteration < opt.iterations:
                 gaussians.optimizer.step()
                 gaussians.optimizer.zero_grad(set_to_none = True)
-            if (iteration in checkpoint_iterations):
+                gaussians.enforce_ddt_mask()
+            if iteration in checkpoint_iterations and not save_before_decode:
                 logger.info("\n[ITER {}] Saving Checkpoint".format(iteration))
                 torch.save((gaussians.capture(), iteration), scene.model_path + "/chkpnt" + str(iteration) + ".pth")
 
@@ -258,7 +402,7 @@ def prepare_output_and_logger(args):
     return tb_writer
 
 
-def training_report(tb_writer, dataset_name, iteration, Ll1, loss, l1_loss, elapsed, testing_iterations, scene : Scene, renderFunc, renderArgs, wandb=None, logger=None, pre_path_name=''):
+def training_report(tb_writer, dataset_name, iteration, Ll1, loss, l1_loss, elapsed, testing_iterations, scene : Scene, renderFunc, renderArgs, wandb=None, logger=None, pre_path_name='', cdzq_args=None, tm_dict=None):
     if tb_writer:
         tb_writer.add_scalar(f'{dataset_name}/train_loss_patches/l1_loss', Ll1.item(), iteration)
         tb_writer.add_scalar(f'{dataset_name}/train_loss_patches/total_loss', loss.item(), iteration)
@@ -280,7 +424,26 @@ def training_report(tb_writer, dataset_name, iteration, Ll1, loss, l1_loss, elap
                         bit_stream_path = os.path.join(pre_path_name, 'bitstreams')
                         os.makedirs(bit_stream_path, exist_ok=True)
                         # conduct encoding
-                        log_info = scene.gaussians.conduct_encoding(pre_path_name=bit_stream_path)
+                        encode_kwargs = {}
+                        if cdzq_args is not None:
+                            final_rdoq_kmax = (
+                                cdzq_args.cdzq_kmax_post_train
+                                if cdzq_args.enable_cdzq_train
+                                else cdzq_args.cdzq_kmax_rdoq
+                            )
+                            logger.info(f"[CDZQ] Computing fresh final RDOQ radii (kmax={final_rdoq_kmax})")
+                            scene.gaussians.delta_3d_cache = None
+                            encode_kwargs = dict(
+                                delta_3d=compute_jnd_deadzone_radius(
+                                    scene.gaussians, scene.getTrainCameras(), *renderArgs, tm_dict,
+                                    gamma=cdzq_args.cdzq_gamma, K_probe=cdzq_args.cdzq_k_probe,
+                                    K_max=final_rdoq_kmax,
+                                ),
+                                rdoq_kmax=final_rdoq_kmax,
+                                rdoq_eta_dist=cdzq_args.cdzq_eta_dist,
+                            )
+                        log_info = scene.gaussians.conduct_encoding(pre_path_name=bit_stream_path, **encode_kwargs)
+                        del encode_kwargs
                         logger.info(log_info)
                         # conduct decoding
                         log_info = scene.gaussians.conduct_decoding(pre_path_name=bit_stream_path)
@@ -583,7 +746,50 @@ if __name__ == "__main__":
     parser.add_argument("--log2_2D", type=int, default = 15)
     parser.add_argument("--n_features", type=int, default = 4)
     parser.add_argument("--lmbda", type=float, default = 0.001)
+    # KLT-GS (ACM MM 2026) arguments (Section 5.1 default hyperparameters)
+    parser.add_argument("--use_klt_gs", action="store_true", default=False,
+                        help="Enable full KLT-GS (both AAP anchor pruning and DDT feature truncation).")
+    parser.add_argument("--enable_aap", action="store_true", default=False,
+                        help="Enable Adaptive Anchor Pruning (AAP) only (for Table 4 ablation).")
+    parser.add_argument("--enable_ddt", action="store_true", default=False,
+                        help="Enable Dynamic Dimension Truncation (DDT) only (for Table 4 ablation).")
+    parser.add_argument("--klt_beta", type=float, default=0.1,
+                        help="Dynamic range compression exponent beta in GPI Eq. (1) (default: 0.1).")
+    parser.add_argument("--klt_eta", type=float, default=0.9,
+                        help="Cumulative API retention ratio eta in AAP Eq. (4) (default: 0.9).")
+    parser.add_argument("--klt_alpha", type=float, default=0.2,
+                        help="EMA decay coefficient alpha in APS Eq. (11) (default: 0.2).")
+    parser.add_argument("--klt_lmap_dir", type=str, default="",
+                        help="Optional directory to load/cache precomputed .npy L-maps.")
+    parser.add_argument("--klt_prune_iter", type=int, default=15000,
+                        help="Iteration to perform AAP pruning after densification completes.")
+    parser.add_argument("--klt_ddt_iter", type=int, default=15000,
+                        help="Iteration to activate DDT dynamic dimension truncation.")
+    cdzq = parser.add_argument_group("3D-CDZQ")
+    cdzq.add_argument("--enable_cdzq_rdoq", action="store_true", help="Enable causal RDOQ at final encoding.")
+    cdzq.add_argument("--enable_cdzq_train", action="store_true",
+                      help="Apply smooth posterior shrinkage after klt_ddt_iter and enable final RDOQ.")
+    cdzq.add_argument("--cdzq_gamma", type=float, default=0.3, help="JND budget multiplier.")
+    cdzq.add_argument("--cdzq_kmax_rdoq", type=int, default=2, help="RDOQ search radius in quantization steps.")
+    cdzq.add_argument("--cdzq_kmax_post_train", type=int, default=1,
+                      help="RDOQ search radius after Stage-2 materialization (default: 1 for adjacent lattice alignment).")
+    cdzq.add_argument("--cdzq_kmax_train", type=float, default=3.0, help="Training radius cap in quantization steps.")
+    cdzq.add_argument("--cdzq_eta_dist", type=float, default=0.5, help="Normalized squared distortion weight.")
+    cdzq.add_argument("--cdzq_k_probe", type=int, default=4, help="Rademacher passes over training views.")
+    cdzq.add_argument("--cdzq_update_interval", type=int, default=2000, help="Steps between Stage 2 radius updates.")
+    cdzq.add_argument("--cdzq_tm_dir", default="", help="Optional per-scene .npy cache for normalized JND maps.")
+    cdzq.add_argument("--no_pre_codec_checkpoint", action="store_true",
+                      help="Skip automatic pre-decode chkpnt<iter>.pth saving at final test iteration.")
+    cdzq.add_argument("--enable_2d_leaky_jnd", action="store_true",
+                      help="Use the 2D leaky JND L1 baseline after klt_ddt_iter.")
+    cdzq.add_argument("--leaky_alpha_in", type=float, default=0.2, help="L1 slope inside the 2D JND threshold.")
     args = parser.parse_args(sys.argv[1:])
+    if args.cdzq_k_probe < 1 or args.cdzq_update_interval < 1:
+        parser.error("cdzq_k_probe and cdzq_update_interval must be positive")
+    if min(args.cdzq_kmax_rdoq, args.cdzq_kmax_post_train, args.cdzq_kmax_train, args.cdzq_gamma, args.cdzq_eta_dist) < 0:
+        parser.error("CDZQ radii, gamma and distortion weight must be nonnegative")
+    if not 0 <= args.leaky_alpha_in <= 1:
+        parser.error("leaky_alpha_in must be in [0, 1]")
     args.save_iterations.append(args.iterations)
 
     # enable logging

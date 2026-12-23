@@ -1,0 +1,82 @@
+{
+  "model": "/root/autodl-tmp/KLT-GS/outputs_lego/02_klt_gs_full",
+  "seed": 0,
+  "input_quantized": true,
+  "k_probe": 4,
+  "kmax": 2,
+  "eta_dist": 0.5,
+  "results": [
+    {
+      "gamma": 0.0,
+      "max_feature_error": 0.0,
+      "Total MB": 0.843592643737793,
+      "feat MB": 0.23443126678466797,
+      "PSNR": 34.446664619445805,
+      "SSIM": 0.9765310302376747,
+      "LPIPS": 0.02617827657610178,
+      "max_render_error": 0.0,
+      "delta Total MB": 0.0,
+      "delta feat MB": 0.0
+    },
+    {
+      "gamma": 0.2,
+      "max_feature_error": 0.0,
+      "Total MB": 0.8435811996459961,
+      "feat MB": 0.2344198226928711,
+      "PSNR": 34.4435395526886,
+      "SSIM": 0.9764246812462807,
+      "LPIPS": 0.02622025480493903,
+      "max_render_error": 0.0,
+      "delta Total MB": -1.1444091796875e-05,
+      "delta feat MB": -1.1444091796875e-05
+    },
+    {
+      "gamma": 0.4,
+      "max_feature_error": 0.0,
+      "Total MB": 0.8435268402099609,
+      "feat MB": 0.23436546325683594,
+      "PSNR": 34.44261645317078,
+      "SSIM": 0.9764216941595077,
+      "LPIPS": 0.02622487864457071,
+      "max_render_error": 0.0,
+      "delta Total MB": -6.580352783203125e-05,
+      "delta feat MB": -6.580352783203125e-05
+    },
+    {
+      "gamma": 0.7,
+      "max_feature_error": 0.0,
+      "Total MB": 0.8428792953491211,
+      "feat MB": 0.2337179183959961,
+      "PSNR": 34.42852051734924,
+      "SSIM": 0.9763576367497444,
+      "LPIPS": 0.026291000172495842,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.000713348388671875,
+      "delta feat MB": -0.000713348388671875
+    },
+    {
+      "gamma": 1.0,
+      "max_feature_error": 0.0,
+      "Total MB": 0.8409605026245117,
+      "feat MB": 0.23179912567138672,
+      "PSNR": 34.38191984176636,
+      "SSIM": 0.9761697226762772,
+      "LPIPS": 0.026509113973006607,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.00263214111328125,
+      "delta feat MB": -0.00263214111328125
+    },
+    {
+      "gamma": 1.5,
+      "max_feature_error": 0.0,
+      "Total MB": 0.8360881805419922,
+      "feat MB": 0.2269268035888672,
+      "PSNR": 34.2040336894989,
+      "SSIM": 0.9754722115397454,
+      "LPIPS": 0.02730839531868696,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.007504463195800781,
+      "delta feat MB": -0.007504463195800781
+    }
+  ]
+}

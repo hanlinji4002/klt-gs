@@ -1,0 +1,70 @@
+{
+  "model": "/root/autodl-tmp/KLT-GS/outputs_cdzq/exp3_lego_kltgs_lmbda002/chkpnt30000.pth",
+  "seed": 0,
+  "input_quantized": false,
+  "k_probe": 4,
+  "kmax": 2,
+  "eta_dist": 0.5,
+  "results": [
+    {
+      "gamma": 0.0,
+      "max_feature_error": 0.0,
+      "Total MB": 0.7006378173828125,
+      "feat MB": 0.17200088500976562,
+      "PSNR": 34.1513339138031,
+      "SSIM": 0.9751951181888581,
+      "LPIPS": 0.02820788781158626,
+      "max_render_error": 0.0,
+      "delta Total MB": 0.0,
+      "delta feat MB": 0.0
+    },
+    {
+      "gamma": 0.4,
+      "max_feature_error": 0.0,
+      "Total MB": 0.7004861831665039,
+      "feat MB": 0.17184925079345703,
+      "PSNR": 34.151049585342406,
+      "SSIM": 0.9751858478784562,
+      "LPIPS": 0.02821547198109329,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.00015163421630859375,
+      "delta feat MB": -0.00015163421630859375
+    },
+    {
+      "gamma": 0.7,
+      "max_feature_error": 0.0,
+      "Total MB": 0.6994543075561523,
+      "feat MB": 0.17081737518310547,
+      "PSNR": 34.13656526565552,
+      "SSIM": 0.9750660943984986,
+      "LPIPS": 0.028280662717297674,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.0011835098266601562,
+      "delta feat MB": -0.0011835098266601562
+    },
+    {
+      "gamma": 1.0,
+      "max_feature_error": 0.0,
+      "Total MB": 0.6973409652709961,
+      "feat MB": 0.16870403289794922,
+      "PSNR": 34.08697690963745,
+      "SSIM": 0.9747381326556206,
+      "LPIPS": 0.02853602312505245,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.0032968521118164062,
+      "delta feat MB": -0.0032968521118164062
+    },
+    {
+      "gamma": 1.5,
+      "max_feature_error": 0.0,
+      "Total MB": 0.6930732727050781,
+      "feat MB": 0.16443634033203125,
+      "PSNR": 33.90684414863586,
+      "SSIM": 0.9738772550225258,
+      "LPIPS": 0.029499584045261144,
+      "max_render_error": 0.0,
+      "delta Total MB": -0.007564544677734375,
+      "delta feat MB": -0.007564544677734375
+    }
+  ]
+}
